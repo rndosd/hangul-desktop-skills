@@ -292,7 +292,8 @@ def _parse_border_fill(node: ET.Element) -> dict[str, Any]:
         if border is None or (border.get("type") or "NONE").upper() == "NONE":
             sides[side] = "none"
             continue
-        width = border.get("width") or "0.1 mm"
+        # HWPX allows space before the unit; CSS dimensions must be a single token.
+        width = "".join((border.get("width") or "0.1 mm").split())
         color = _css_color(border.get("color"))
         sides[side] = f"{width} solid {color}"
 
@@ -431,7 +432,8 @@ def _render_table(
             css.update(
                 {
                     "width": _fmt_mm(width) if width > 0 else None,
-                    "min-height": _fmt_mm(height) if height > 0 else None,
+                    # CSS table cells treat height as a minimum when content grows.
+                    "height": _fmt_mm(height) if height > 0 else None,
                     "padding": (
                         f"{_fmt_mm(padding['top'])} {_fmt_mm(padding['right'])} "
                         f"{_fmt_mm(padding['bottom'])} {_fmt_mm(padding['left'])}"
@@ -440,10 +442,8 @@ def _render_table(
                 }
             )
             body_parts = []
-            for para in tc.findall(f".//{_HP}p"):
-                body_parts.append(
-                    _render_paragraph(para, styles, counter, include_tables=False)
-                )
+            for para in tc.findall(f"{_HP}subList/{_HP}p"):
+                body_parts.append(_render_paragraph(para, styles, counter))
             if not body_parts:
                 body_parts.append("&nbsp;")
             span = tc.find(f"{_HP}cellSpan")
@@ -466,19 +466,23 @@ def _render_paragraph(
     paragraph: ET.Element,
     styles: Mapping[str, Any],
     counter: _ObjectCounter,
-    *,
-    include_tables: bool = True,
 ) -> str:
     text_html = _render_inline_runs(paragraph, styles, counter)
     css = _paragraph_style(paragraph, styles)
     classes = ["hwpx-paragraph"]
-    if not text_html:
-        classes.append("hwpx-empty-paragraph")
-        text_html = "&nbsp;"
-    result = [f'<p class="{" ".join(classes)}" style="{css}">{text_html}</p>']
-    if include_tables:
-        for table in paragraph.findall(f".//{_HP}tbl"):
-            result.append(_render_table(table, styles, counter))
+    tables = paragraph.findall(f"{_HP}run/{_HP}tbl")
+    result = []
+    if text_html or not tables:
+        if not text_html:
+            classes.append("hwpx-empty-paragraph")
+            run = paragraph.find(f"{_HP}run")
+            if run is not None:
+                char_style = styles["char"].get(run.get("charPrIDRef") or "0", {})
+                css += "; font-size: " + _fmt_pt(char_style.get("font_size_pt", 10.0))
+            text_html = "&nbsp;"
+        result.append(f'<p class="{" ".join(classes)}" style="{css}">{text_html}</p>')
+    for table in tables:
+        result.append(_render_table(table, styles, counter))
     return "".join(result)
 
 
