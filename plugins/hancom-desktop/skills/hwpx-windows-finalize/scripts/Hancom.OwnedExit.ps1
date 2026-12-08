@@ -1,4 +1,47 @@
 # Read-only post-Quit observation. This helper never signals or terminates a process.
+function Test-HancomObservedOwnerMismatch($Probe,$Owner) {
+    # An unpinned property can veto ownership but cannot confirm it. Read each field independently.
+    try {$value=$Probe.StartTime;if($null -ne $value -and $value.ToUniversalTime().Ticks -ne [long]$Owner.startTicks){return $true}}catch{}
+    try {$value=$Probe.ProcessName;if(-not [string]::IsNullOrWhiteSpace($value) -and $value -ne 'Hwp'){return $true}}catch{}
+    try {$value=$Probe.Path;if(-not [string]::IsNullOrWhiteSpace($value) -and $value -ine [string]$Owner.path){return $true}}catch{}
+    return $false
+}
+
+function Get-HancomRemainingAfterQuit {
+    param($Owner,$WaitInfo,
+          [scriptblock]$ListHwp={Get-Process -Name Hwp -ErrorAction Stop},
+          [scriptblock]$LookupPid={param([int]$ProcessId) Get-Process -Id $ProcessId -ErrorAction Stop})
+    $info=@{initial=$null;remaining=$null;rechecks=0;pidAbsenceConfirmed=$false;error=$null}
+    try {
+        while($true) {
+            $observed=@()
+            try {
+                try {$observed=@(& $ListHwp)}catch{if($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenName,*'){throw}}
+                $info.remaining=@($observed | ForEach-Object {$_.Id})
+                if($null -eq $info.initial){$info.initial=$info.remaining}
+                if($info.remaining.Count -eq 0){
+                    if($info.rechecks -gt 0){
+                        $present=$null
+                        try {
+                            try {$present=& $LookupPid ([int]$Owner.pid)}catch{if($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*'){throw}}
+                            if($null -ne $present){throw 'PID_STILL_PRESENT_AFTER_HWP_LIST_CLEARED'}
+                            $info.pidAbsenceConfirmed=$true
+                        }finally{if($null -ne $present){$present.Dispose()}}
+                    }
+                    break
+                }
+                if($info.remaining.Count -ne 1 -or $info.remaining[0] -ne $Owner.pid -or !$WaitInfo.handleAcquired -or
+                   $WaitInfo.exited -ne $true -or $WaitInfo.identityError -or $WaitInfo.identityMatched -eq $false){break}
+                if(Test-HancomObservedOwnerMismatch $observed[0] $Owner){throw 'OWNERSHIP_MISMATCH_IN_REMAINING_LIST'}
+                if($info.rechecks -ge 3){break}
+            } finally {foreach($p in $observed){$p.Dispose()}}
+            Start-Sleep -Milliseconds 50
+            $info.rechecks++
+        }
+    }catch{$info.error=$_.Exception.Message}
+    return $info
+}
+
 function Wait-HancomOwnedExit {
     [CmdletBinding()]
     param(
@@ -29,24 +72,14 @@ function Wait-HancomOwnedExit {
             # already unavailable. Observe PID absence within the existing budget;
             # never WaitForExit on an unpinned process or call it identity-matched.
             $absenceClock=[Diagnostics.Stopwatch]::StartNew()
-            $rejectMismatch={param($Probe)
-                $mismatch=$false
-                # Unpinned metadata is only a veto, never ownership confirmation.
-                # Read independently so one unavailable field cannot hide another
-                # readable mismatch. Unknown fields stay unknown until PID absence.
-                try {$value=$Probe.StartTime;if($null -ne $value -and $value.ToUniversalTime().Ticks -ne [long]$Owner.startTicks){$mismatch=$true}}catch{}
-                try {$value=$Probe.ProcessName;if(-not [string]::IsNullOrWhiteSpace($value) -and $value -ne 'Hwp'){$mismatch=$true}}catch{}
-                try {$value=$Probe.Path;if(-not [string]::IsNullOrWhiteSpace($value) -and $value -ine [string]$Owner.path){$mismatch=$true}}catch{}
-                return $mismatch
-            }
-            if (& $rejectMismatch $active) {$info.identityMatched=$false;throw 'OWNERSHIP_MISMATCH: no wait or termination performed.'}
+            if (Test-HancomObservedOwnerMismatch $active $Owner) {$info.identityMatched=$false;throw 'OWNERSHIP_MISMATCH: no wait or termination performed.'}
             while ($true) {
                 $fresh=$null
                 try {
                     try {$fresh=& $ProcessLookup ([int]$Owner.pid);$info.absenceChecks++}
                     catch {if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') {throw};$info.absenceChecks++}
                     if ($null -eq $fresh) {$info.exited=$true;$info.exitObservation='PID_ABSENT_BEFORE_HANDLE';return $info}
-                    if (& $rejectMismatch $fresh) {$info.identityMatched=$false;throw 'OWNERSHIP_MISMATCH: no wait or termination performed.'}
+                    if (Test-HancomObservedOwnerMismatch $fresh $Owner) {$info.identityMatched=$false;throw 'OWNERSHIP_MISMATCH: no wait or termination performed.'}
                 } finally {if ($null -ne $fresh -and $fresh -ne $active) {$fresh.Dispose()}}
                 $remainingMs=$LimitMs-[int]$absenceClock.ElapsedMilliseconds
                 if ($remainingMs -le 0) {throw 'HANDLE_UNAVAILABLE_PID_PRESENT: no wait or termination performed.'}

@@ -5,7 +5,8 @@
 whether its text can be edited. `swap` takes plain pairs, picks the targets
 itself and runs the existing guarded engines: selected-text edits for
 replacements, the public agent batch for paragraph deletions and opt-in
-flattening rewrites. Nothing here writes XML directly.
+flattening rewrites. Picture swaps update the retained object's description in
+the document opened by the public media API before its validated save.
 """
 from __future__ import annotations
 
@@ -117,12 +118,14 @@ def _check_pairs(pairs):
         raise ValueError('pairs must be a list of 1..100 objects')
     for pair in pairs:
         if isinstance(pair, dict) and 'picture' in pair:
-            if set(pair) - {'picture', 'replace', 'delete'} or type(pair['picture']) is not int or pair['picture'] < 1:
-                raise ValueError('picture pairs: {"picture": N (from --list), "replace": "image file"} or {"picture": N, "delete": true}')
+            if set(pair) - {'picture', 'replace', 'delete', 'description'} or type(pair['picture']) is not int or pair['picture'] < 1:
+                raise ValueError('picture pairs: {"picture": N, "replace": "image file", "description": "new alt text"} or {"picture": N, "delete": true}')
             if pair.get('delete') is True:
-                if 'replace' in pair:
-                    raise ValueError('picture delete takes no replace')
+                if 'replace' in pair or 'description' in pair:
+                    raise ValueError('picture delete takes no replacement or description')
             else:
+                if 'description' in pair:
+                    se.single_line(pair['description'])
                 image = Path(str(pair.get('replace', '')))
                 if image.suffix.lower() not in PICTURE_FORMATS or not image.is_file():
                     raise ValueError('picture replace needs an existing png/jpg/bmp/gif file: ' + str(image))
@@ -369,8 +372,18 @@ def swap(source, output, pairs, batch_runner):
                         continue
                     image = Path(pair['replace'])
                     data = image.read_bytes()
-                    doc.media.replace_picture(data, PICTURE_FORMATS[image.suffix.lower()],
-                                              picture_index=pair['picture'] - 1)
+                    replaced = doc.media.replace_picture(data, PICTURE_FORMATS[image.suffix.lower()],
+                                                         picture_index=pair['picture'] - 1)
+                    # The media API preserves the shape, including the preceding asset's filename/alt text.
+                    picture = replaced.picture.element
+                    tag = '{http://www.hancom.co.kr/hwpml/2011/paragraph}shapeComment'
+                    comment = picture.find(tag)
+                    description = pair.get('description', '')
+                    if comment is None and description:
+                        comment = picture.makeelement(tag, {})
+                        picture.append(comment)
+                    if comment is not None:
+                        comment.text = description
                     pictures_replaced += 1
                     try:
                         w, h = _image_size(data)

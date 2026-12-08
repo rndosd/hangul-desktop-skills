@@ -16,11 +16,15 @@ param(
     [string]$CompositionPlanPath,
     [string]$CompositionSha256,
 
-    [ValidateRange(10, 300)]
+    [ValidateRange(10, 900)]
     [int]$TimeoutSeconds = 45
 )
 
 $ErrorActionPreference = 'Stop'
+if ($TimeoutSeconds -gt 300 -and ($Mode -ne 'OpenOnly' -or [string]::IsNullOrWhiteSpace($PdfPath) -or
+    $OutputPath -or $CompositionPlanPath -or $CompositionSha256)) {
+    throw '301..900 seconds requires OpenOnly PDF without edits.'
+}
 . (Join-Path $PSScriptRoot 'Hancom.OwnedExit.ps1')
 
 function Quote-ProcessArgument([string]$Value) {
@@ -162,7 +166,10 @@ try {
     }
     $receiptObject.cleanup | Add-Member -NotePropertyName normalExitWait -NotePropertyValue $waitInfo -Force
     if ($waitInfo.identityError) { $receiptObject.status='BLOCKED_COM' }
-    $remaining=@(Get-Process Hwp -ErrorAction SilentlyContinue|ForEach-Object{$_.Id})
+    $observation=Get-HancomRemainingAfterQuit $receiptObject.cleanup.owner $waitInfo
+    $receiptObject.cleanup | Add-Member -NotePropertyName remainingObservation -NotePropertyValue $observation -Force
+    if($observation.error){$receiptObject.status='BLOCKED_COM'}
+    $remaining=$observation.remaining
     $receiptObject.cleanup | Add-Member -NotePropertyName remaining -NotePropertyValue $remaining -Force
     if($remaining.Count -gt 0 -or !$receiptObject.cleanup.quit -or !$receiptObject.sourceUnchanged){$receiptObject.status='BLOCKED_COM'}
     $json = $receiptObject | ConvertTo-Json -Depth 6

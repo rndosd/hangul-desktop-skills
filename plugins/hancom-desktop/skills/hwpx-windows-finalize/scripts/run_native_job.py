@@ -71,7 +71,9 @@ def clear_stale_progress(pdf_path):
  progress.rename(kept);return str(kept)
 def run(source,mode,output,pdf,run_dir,context,timeout=120,preflight_only=False,*,composition=None):
  require(context in ['ordinary-shell','host-approved'],'explicit host/user execution context required')
- require(mode in ['OpenOnly','SaveAs'] and type(timeout) is int and 10<=timeout<=300,'invalid native mode/timeout')
+ long_read=mode=='OpenOnly' and bool(pdf) and not output and not preflight_only and composition is None
+ require(mode in ['OpenOnly','SaveAs'] and type(timeout) is int and 10<=timeout<=(900 if long_read else 300),
+         'invalid native mode/timeout: 301..900 seconds requires OpenOnly PDF without edits')
  source=Path(source).resolve(strict=True);r=Path(run_dir).absolute()
  require(source.suffix.lower()=='.hwpx' and source.is_file(),'existing HWPX required');require(not r.exists() and r.parent.is_dir(),'new run in existing folder required')
  dst=Path(output).absolute() if output else None;pdf_path=Path(pdf).absolute() if pdf else None
@@ -87,7 +89,7 @@ def run(source,mode,output,pdf,run_dir,context,timeout=120,preflight_only=False,
   composition=validate(composition,source)
   require(not {p.resolve() for p in (dst,pdf_path,r)} & {Path(p).resolve() for p in inputs(composition)},'composition output aliases an input')
  meta,ps=dependencies();env=environment_map(os.environ);r.mkdir();before=composition['base']['sha256'] if composition is not None else sha(source)
- write(r/'request.json',dict(source=str(source),sourceSha256=before,mode=mode,output=str(dst) if dst else None,pdf=str(pdf_path) if pdf_path else None,requestedContext=context,contextIsHostChoiceNotSandboxDetection=True,dependencies=meta))
+ write(r/'request.json',dict(source=str(source),sourceSha256=before,mode=mode,output=str(dst) if dst else None,pdf=str(pdf_path) if pdf_path else None,timeoutSeconds=timeout,requestedContext=context,contextIsHostChoiceNotSandboxDetection=True,dependencies=meta))
  if composition is not None:
   write(r/'composition.json',composition)
   composition_sha=sha(r/'composition.json')

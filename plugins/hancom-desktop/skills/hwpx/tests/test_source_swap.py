@@ -173,8 +173,10 @@ class SourceSwapTests(unittest.TestCase):
         pictured = self.root/'pictured.hwpx'
         old = self.png('old.png', 200, 40)
         with HwpxDocument.open(self.source) as doc:
-            doc.add_picture(old.read_bytes(), 'png', width_mm=50, height_mm=10)
-            doc.add_picture(old.read_bytes(), 'png', width_mm=50, height_mm=10)
+            tag = '{http://www.hancom.co.kr/hwpml/2011/paragraph}shapeComment'
+            for text in ['교체 전의 그림 설명', '다른 그림 설명']:
+                pic = doc.add_picture(old.read_bytes(), 'png', width_mm=50, height_mm=10).element
+                pic.find(tag).text = text
             doc.save_to_path(pictured)
         listed = source_swap.listing(pictured)['pictureList']
         self.assertEqual(len(listed), 2)
@@ -182,11 +184,12 @@ class SourceSwapTests(unittest.TestCase):
         new = self.png('new.png', 250, 50)
         out = self.root/'pictured-out.hwpx'
         result = source_swap.swap(pictured, out, [
-            {'picture': 1, 'replace': str(new)}, {'picture': 2, 'delete': True}], batch)
+            {'picture': 1, 'replace': str(new), 'description': '새 기관의 배너'}, {'picture': 2, 'delete': True}], batch)
         self.assertEqual((result['status'], result['picturesReplaced'], result['picturesDeleted']),
                          ('PASS_STRUCTURE', 1, 1), result)
         self.assertEqual(result['pictureNotes'], [])
         with HwpxDocument.open(out) as doc:
+            self.assertEqual([c.text for s in doc.sections for c in s.element.iter(tag)], ['새 기관의 배너'])
             refs = doc.media.picture_references()
             images = {str(item) for item in doc.media.images}
         self.assertEqual(len(refs), 1)
@@ -196,6 +199,8 @@ class SourceSwapTests(unittest.TestCase):
         notes = source_swap.swap(pictured, self.root/'square-out.hwpx',
                                  [{'picture': 1, 'replace': str(square)}], batch)['pictureNotes']
         self.assertTrue(notes and '늘어나' in notes[0])
+        with HwpxDocument.open(self.root/'square-out.hwpx') as doc:
+            self.assertEqual([c.text or '' for s in doc.sections for c in s.element.iter(tag)], ['', '다른 그림 설명'])
         missing = source_swap.swap(pictured, self.root/'missing.hwpx', [{'picture': 9, 'delete': True}], batch)
         self.assertEqual(missing['unresolved'][0]['reason'], 'not_found')
 

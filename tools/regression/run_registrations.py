@@ -37,14 +37,15 @@ def main():
             result = json.loads(done.stdout)
         except json.JSONDecodeError:
             result = dict(status='FAIL_RUN', reason=(done.stdout + done.stderr)[-300:])
-        rows.append(dict(file=name, status=result.get('status'), minutes=round((time.time() - began) / 60, 1),
+        rows.append(dict(file=name, status=result.get('status'), nativeChecks=result.get('nativeChecks'), minutes=round((time.time() - began) / 60, 1),
                          problems=result.get('problems') or ([result['reason']] if result.get('reason') else []),
                          tables=len(result.get('canUse', {}).get('tables', [])), blocks=result.get('sourceWording', {}).get('blocks')))
     (work / 'summary.json').write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding='utf-8')
     for row in rows:
         print(f"{row['file']:<20} {row['status']:<12} {row.get('minutes', ''):>5}분  표 {row.get('tables', '-')}  블록 {row.get('blocks', '-')}  "
               + '; '.join(row.get('problems', [])))
-    return 0 if all(r['status'] in ('REGISTERED', 'SKIPPED') for r in rows) else 1
+    checked = [row for row in rows if row['status'] != 'SKIPPED']
+    return 0 if checked and all(row['nativeChecks'] == 'PASS' and not row['problems'] for row in checked) else 1
 
 
 if __name__ == '__main__':

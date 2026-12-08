@@ -28,6 +28,7 @@ from collections import Counter
 from pathlib import Path
 
 from lxml import etree
+import assembly_grid
 
 HP = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
 HH = '{http://www.hancom.co.kr/hwpml/2011/head}'
@@ -69,9 +70,7 @@ def span(cell):
 
 def cell_value(cell):
     """One paragraph as a string, several as a list, none as ''."""
-    texts = [clean(''.join(t.text or '' for t in p.iter(HP + 't'))) for p in cell.iter(HP + 'p')]
-    texts = [t for t in texts if t]
-    return texts[0] if len(texts) == 1 else texts or ''
+    return assembly_grid.cell_value(cell)
 
 
 def flat_text(cell):
@@ -147,6 +146,10 @@ def role_of(p, numbered_shapes):
     if p.get('paraPrIDRef') in numbered_shapes:
         return dict(role='block', why='자동 번호·글머리표')
     if tables:
+        if len(tables) != 1 or any(el is not tables[0] for el in tables[0].iter(HP+'tbl')):
+            return dict(role='block', why='중첩표 또는 여러 표가 있는 문단')
+        if tags & {'newNum', 'fieldBegin', 'fieldEnd'}:
+            return dict(role='block', why='번호 재시작 또는 필드가 있는 표 문단')
         chapter = chapter_cells(tables[0])
         if chapter and not text.strip():
             return dict(role='chapter', number=chapter[0], title=chapter[1], table=True)
@@ -217,6 +220,13 @@ def cover_end_of(paragraphs, heights):
             break
         last = int(lines[-1].get('vertpos'))
     paragraphs = paragraphs[:page_end]
+    # A report can begin with a heading above a multi-row results table on the same page.
+    # The table belongs to the body and must not leak into the reusable cover.
+    for i, p in enumerate(paragraphs):
+        if i and any(len(tbl.findall(HP+'tr')) >= 3 and len(list(tbl.iter(HP+'tc'))) >= 9 for tbl in own_tables(p)):
+            if any(pieces_of(before, heights) for before in paragraphs[:i]):
+                paragraphs = paragraphs[:i]
+                break
     found = [(i, x, h) for i, p in enumerate(paragraphs) for x, h in pieces_of(p, heights) if re.search('[가-힣A-Za-z]', x)]
     if not found:
         return len(paragraphs)
@@ -283,6 +293,16 @@ def propose(source, template_id, exclude=(), start_text=None):
         header = etree.fromstring(package.read('Contents/header.xml'))
         names = sorted((n for n in package.namelist() if re.fullmatch(r'Contents/section\d+\.xml', n)), key=lambda n: int(re.search(r'\d+', n).group()))
         sections = [etree.fromstring(package.read(n)) for n in names]
+        print_layout = {}
+        if 'settings.xml' in package.namelist():
+            settings = etree.fromstring(package.read('settings.xml'))
+            for el in settings.xpath('.//*[@name="PrintInfo"]/*'):
+                if el.get('name') in ('PrintMethod', 'ZoomX', 'ZoomY') and re.fullmatch(r'\d{1,3}', el.text or ''):
+                    print_layout[el.get('name')] = int(el.text)
+
+    if any(el.tag in {HP+'insertBegin', HP+'deleteBegin', HP+'insertEnd', HP+'deleteEnd'}
+           for section in sections for el in section.iter()):
+        raise ValueError('미해결 변경 추적이 있어 XML 문단 범위와 한글의 현재 문단이 다를 수 있습니다. 원본을 보존하고 확정된 사본을 사용하세요.')
     numbered = {s.get('id') for s in header.iter(HH + 'paraPr') if s.find(HH + 'heading') is not None and s.find(HH + 'heading').get('type') != 'NONE'}
     # Hangul numbers top paragraphs on through all sections (a cover section, then the body), as block saving counts them
     top, bounds = [], []
@@ -358,7 +378,8 @@ def propose(source, template_id, exclude=(), start_text=None):
     if chapters:
         parts['chapter_first'] = chapter_part(chapters[0], 'chapter_first')
         parts['chapter'] = chapter_part(chapters[1] if len(chapters) > 1 else chapters[0], 'chapter')
-    # one part per vocabulary role, from its most common look
+    source_shapes = {shape.get("id"): shape for shape in header.iter(HH + "paraPr")}
+    # Keep the source font, hanging indent and paragraph spacing of recurrent body styles.
     for role in ('heading1', 'heading2', 'heading3', *TEXT_ROLES):
         found = [i for i, r in enumerate(roles) if r['role'] == role and i >= cover_end]
         if not found:
@@ -395,6 +416,30 @@ def propose(source, template_id, exclude=(), start_text=None):
             if role != 'subhead':
                 spec['baseLeftHwp'] = 0
         parts[role] = spec
+        if role in ('subhead', 'item', 'note', 'dash', 'dot', 'arrow', 'lead'):
+            def preserve_style(part, sample):
+                shape = source_shapes[top[sample].get('paraPrIDRef')]
+                part['keepFaces'] = True
+                part['keepWithNext'] = shape.find(HH + 'breakSetting').get('keepWithNext') == '1'
+                if 'baseLeftHwp' in part:
+                    margin = next(shape.iter('{http://www.hancom.co.kr/hwpml/2011/core}left'), None)
+                    if margin is not None and margin.get('unit') == 'HWPUNIT':
+                        part['baseLeftHwp'] = int(margin.get('value'))
+
+            preserve_style(spec, i)
+            for style, frequency in Counter(look(top[j]) for j in found).most_common():
+                if style == common or frequency < 2:
+                    continue
+                members = [j for j in found if look(top[j]) == style]
+                sample = members[0]
+                name = f'{role}-p{sample}'
+                if name in exclude or roles[sample]['text'][0] != roles[i]['text'][0]:
+                    continue
+                part = dict(spec, range=[sample, sample + 1])
+                preserve_style(part, sample)
+                parts[name] = part
+                for j in members:
+                    roles[j]['stylePart'] = name
     # tables and blocks: one part each, at their own place
     nodes, block_start, count = [], None, Counter()
     tables = {}
@@ -406,13 +451,28 @@ def propose(source, template_id, exclude=(), start_text=None):
         count['block'] += 1
         name = f'block{count["block"]}'
         spec = dict(range=[block_start, end], kind='block', keepFaces=True)  # as the source has it, fonts too
-        if any(t.find(HP + 'pos').get('treatAsChar') != '1' for p in top[block_start:end] for t in own_tables(p)):
-            spec['tableAsChar'] = True
+        # Block saving requires inline tables. Restore the original anchors after extraction.
+        anchors = []
+        for index in range(block_start, end):
+            for ordinal, table in enumerate(own_tables(top[index])):
+                pos = table.find(HP + 'pos')
+                if pos is not None and pos.get('treatAsChar') != '1':
+                    anchors.append(dict(paragraph=index-block_start, table=ordinal, position=dict(pos.attrib)))
+        if anchors:
+            spec.update(tableAsChar=True, blockAnchors=anchors)
+        if end < len(top):
+            following = assembly_grid.boundary_table_hash(top[end])
+            if following is not None:
+                spec['nextTableBoundary'] = dict(table=following, prefix=assembly_grid.plain_prefix_hash(top[block_start:end]))
+        hiding = top[block_start].find(f'{HP}run/{HP}ctrl/{HP}pageHiding')
+        if hiding is not None:
+            spec['initialPageHiding'] = dict(hiding.attrib)
         parts[name] = spec
         nodes.append(dict(t='block', part=name, **({'pageBreakBefore': True} if top[block_start].get('pageBreak') == '1' else {})))
         notes.append(f'{name}: 원본 그대로 블록 (문단 {block_start}~{end - 1}: {", ".join(sorted({roles[j]["why"] for j in range(block_start, end) if roles[j]["role"] == "block"}))})')
         block_start = None
 
+    run_styles = {}
     for i in range(cover_end, len(top)):
         info, p = roles[i], top[i]
         if info['role'] == 'block':
@@ -435,8 +495,35 @@ def propose(source, template_id, exclude=(), start_text=None):
             node = dict(t=info['role'], text=clean(text) or clean(info['text']))
         elif info['role'] == 'table':
             node = table_node(i, p, info, parts, tables)
+            table = own_tables(p)[0]
+            name = f'grid-p{i}'
+            shape = info['shape']
+            if (name not in exclude and shape['kind'] == 'repeat' and shape['headerRows'] == 1
+                    and not shape.get('footerRows') and assembly_grid.supported(table)):
+                values = [getattr(e, key) for e, key in assembly_grid.slots(table)]
+                parts[name] = dict(kind='sourceGrid', range=[i, i+1], variablePart=node['part'],
+                                   keepFaces=True, slotCount=len(values), slotLengths=[len(v) for v in values],
+                                   slotHash=assembly_grid.fingerprint(values),
+                                   **({} if info['inline'] else {'tableAsChar': True, 'sourcePosition': dict(table.find(HP + 'pos').attrib)}))
+                node['sourceGrid'] = dict(part=name, runs=values)
         if node is None:
             continue
+        if 'stylePart' in info:
+            node['stylePart'] = info['stylePart']
+        # Editable run slots preserve emphasis, letter spacing and paragraph margins on reconstruction.
+        # Only flat text paragraphs qualify. Objects, fields and inline controls retain their existing route.
+        if info['role'] in ('subhead', 'item', 'dash', 'dot', 'note', 'arrow', 'lead') and all(
+                e.tag in {HP + k for k in ('p','run','t','linesegarray','lineseg')} for e in p.iter()):
+            slots = [(r.get('charPrIDRef'), t.text) for r in p.findall(HP + 'run') for t in r.findall(HP + 't') if t.text]
+            if slots and len(slots) <= 128:
+                signature = (info['role'], p.get('paraPrIDRef'), p.get('styleIDRef'), tuple(key for key, _ in slots))
+                name = run_styles.setdefault(signature, f'formatted-p{i}')
+                if name not in exclude:
+                    parts.setdefault(name, dict(kind='formatted', range=[i, i+1], keepFaces=True,
+                                                slotCount=len(slots), role=info['role'],
+                                                runLengths=[len(v) for _, v in slots],
+                                                textHash=hashlib.sha256(''.join(v for _, v in slots).encode('utf-8')).hexdigest()))
+                    node = dict(t='formatted', part=name, runs=[value for _, value in slots])
         if p.get('pageBreak') == '1':
             node['pageBreakBefore'] = True
         nodes.append(node)
@@ -450,11 +537,19 @@ def propose(source, template_id, exclude=(), start_text=None):
         rules['textBeforeFirstChapter'] = True
     if body_section:
         notes.append(f'본문이 {body_section + 1}번째 구역에서 시작합니다. 앞 구역의 표지 뒤 내용은 원본 그대로 블록입니다.')
+    if cover_end < len(top) and (top[cover_end].get('pageBreak') == '1' or cover_end in bounds[1:]):
+        rules['separateCover'] = True
+        hiding = top[cover_end].find(f'{HP}run/{HP}ctrl/{HP}pageHiding')
+        if hiding is not None:
+            parts['cover']['nextPageHiding'] = dict(hiding.attrib)
     part_map = dict(schema='hwpx.assembly-part-map.v1', id=template_id, label=f'등록: {cover_value["title"]}',
                     source=dict(sha256=hashlib.sha256(Path(source).read_bytes()).hexdigest(), title=Path(source).name,
                                 publisher='', license='사용자 등록', attribution='사용자가 등록한 문서에서 만든 조립 양식'),
                     rules=rules, deepIndentHwp=1000, parts=parts)
     outline = dict(schema='hwpx.assembly-outline.v1', template=template_id, cover=cover_value, nodes=nodes)
+    if print_layout.get('PrintMethod', 0) or any(print_layout.get(k, 100) != 100 for k in ('ZoomX','ZoomY')):
+        part_map['rules']['sourcePrintLayout'] = print_layout
+        outline['sourcePrintLayout'] = True
     summary = dict(parts=sorted(parts), blocks=sum(n['t'] == 'block' for n in nodes), nodes=len(nodes),
                    chapterNumbers=[chapter_number(i) for i in chapters], squeezedLines=squeezed,
                    roles=dict(Counter(r['role'] for r in roles[cover_end:] if r['role'] != 'empty')), notes=notes)
@@ -487,8 +582,16 @@ def table_node(i, p, info, parts, tables):
     table = own_tables(p)[0]
     rows = cells_of(table)
     shape = info['shape']
+    caption = table.find(HP + 'caption')
+    caption_shape = None
+    if caption is not None:
+        # Match the box and text styles without making a new part for each caption's wording.
+        caption_shape = (tuple(sorted(caption.attrib.items())),
+                         tuple((c.tag, c.get('paraPrIDRef'), c.get('charPrIDRef')) for c in caption.iter()
+                               if c.tag not in (HP + 'linesegarray', HP + 'lineseg', HP + 't')))
     key = (shape['kind'], shape['headerRows'], tuple(len(r) for r in rows[shape['headerRows']:shape['headerRows'] + 1]),
-           shape.get('footerRows', 0), len(rows) if shape['kind'] != 'repeat' else 0)
+           shape.get('footerRows', 0), len(rows) if shape['kind'] != 'repeat' else 0,
+           caption_shape)
     name = tables.get(key)
     if name is None:
         name = f'table{len(tables) + 1}'
@@ -508,6 +611,10 @@ def table_node(i, p, info, parts, tables):
     heads = shape['headerRows']
     header = [cell_value(c) for row in rows[:heads] for c in row]
     node = dict(t='table', part=name)
+    if caption is not None:
+        value = cell_value(caption)
+        if value:
+            node['caption'] = value
     if header:
         node['header'] = [' '.join(h) if isinstance(h, list) else h for h in header]
     if shape['kind'] == 'repeat':
