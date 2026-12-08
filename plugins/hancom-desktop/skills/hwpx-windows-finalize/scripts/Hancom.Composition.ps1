@@ -3,7 +3,11 @@
 . (Join-Path $PSScriptRoot 'Hancom.Assembly.ps1')
 
 function Get-HancomCompositionInputs($Plan) {
-    if($Plan.schema -eq 'hwpx.native-assemble.v1'){return @($Plan.base)+@($Plan.parts.PSObject.Properties.Value)}
+    if($Plan.schema -eq 'hwpx.native-assemble.v1'){
+        $Plan.base
+        foreach($property in $Plan.parts.PSObject.Properties){$property.Value}
+        return
+    }
     return @($Plan.base)+@($Plan.blocks)
 }
 

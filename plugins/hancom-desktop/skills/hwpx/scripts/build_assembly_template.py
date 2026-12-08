@@ -60,6 +60,7 @@ import zipfile
 from pathlib import Path
 
 from lxml import etree
+import assembly_grid
 
 from normalize_template_layout import substitute_fonts
 
@@ -129,7 +130,12 @@ def set_placeholder(paragraph, pattern, placeholder):
             if len(run) == 0:
                 run.getparent().remove(run)
         elif offset + len(text) > start:
-            need(len(t) == 0, f'inline control inside the prefix run: {full!r}')
+            if len(t):
+                need(start - offset <= len(t.text or '') and all(child.tag in {HP+'tab', HP+'lineBreak'} for child in t),
+                     f'inline control inside the prefix run: {full!r}')
+                for child in list(t):
+                    t.remove(child)  # the replaced body after the prefix contained a tab or hard line break
+
             t.text = text[:start - offset] + placeholder
             if start == offset and start:
                 # Hangul inserts replacement text in the format of the character before the
@@ -145,14 +151,25 @@ def set_placeholder(paragraph, pattern, placeholder):
 
 def replace_text(section, original, placeholder):
     """Swap one exact source text for a placeholder inside its run (text or the tail after an inline control)."""
-    slots = [(t, None) for t in section.iter(HP + 't')] + [(t, child) for t in section.iter(HP + 't') for child in t]
-    found = [(t, child) for t, child in slots if original in ((t.text if child is None else child.tail) or '')]
-    need(len(found) == 1, f'{original!r} appears {len(found)} times; one is required')
-    t, child = found[0]
-    if child is None:
-        t.text = t.text.replace(original, placeholder)
-    else:
-        child.tail = child.tail.replace(original, placeholder)
+    matches = []
+    for paragraph in section.iter(HP + 'p'):
+        slots = []
+        for run in paragraph.findall(HP + 'run'):
+            for el in run.findall(HP + 't'):
+                slots.extend([(el, 'text'), *((child, 'tail') for child in el)])
+        values = [getattr(el, field) or '' for el, field in slots]
+        joined = ''.join(values)
+        for hit in re.finditer(re.escape(original), joined):
+            matches.append((slots, values, hit.span()))
+    need(len(matches) == 1, f'{original!r} appears {len(matches)} times; one is required')
+    slots, values, (start, end) = matches[0]
+    offset = 0
+    for (el, field), value in zip(slots, values):
+        left, right = max(start-offset, 0), min(end-offset, len(value))
+        if left < right:
+            replacement = placeholder if offset <= start < offset + len(value) else ''
+            setattr(el, field, value[:left] + replacement + value[right:])
+        offset += len(value)
 
 
 def keep_with_next(header, paragraph):
@@ -266,11 +283,53 @@ def unsqueezed(header_xml, char_id):
     return clone.get('id')
 
 
+def value_character_style(paragraphs, first_run):
+    """A leading spacer can have its own tiny face. Prefer the style used by actual cell text."""
+    def visible_length(run):
+        value = ''.join(assembly_grid.inline_text(t) for t in run.findall(HP + 't'))
+        return len(''.join(value.split()))
+
+    initial = first_run.get('charPrIDRef')
+    if visible_length(first_run):
+        return initial
+    lengths = {}
+    for paragraph in paragraphs:
+        for run in paragraph.findall(HP + 'run'):
+            length = visible_length(run)
+            if length:
+                style = run.get('charPrIDRef')
+                lengths[style] = lengths.get(style, 0) + length
+    return max(lengths, key=lengths.get) if lengths else initial
+
+
 def normalize_table(section, header_xml, spec):
     """Keep the header rows, one unit (unitRows rows that repeat, merges allowed inside it) and the last footerRows
     rows (a total or remarks row drawn once after the units), empty the unit and the footer's value cells.
     Footer cells holding one of footerLabels (계, 합계) keep their text and take no outline value."""
     table = next(section.iter(HP + 'tbl'))
+    captions = table.findall(HP + 'caption')
+    if captions:
+        need(len(captions) == 1, 'multiple captions on one table')
+        caption = captions[0]
+        sub = caption.find(HP + 'subList')
+        paragraphs = sub.findall(HP + 'p') if sub is not None else []
+        need(len(caption) == 1 and paragraphs and len(sub) == len(paragraphs),
+             'table caption needs plain paragraphs')
+        for paragraph in paragraphs:
+            runs = paragraph.findall(HP + 'run')
+            need(runs and all(c.tag in (HP + 'run', HP + 'linesegarray') for c in paragraph)
+                 and all(t.tag == HP + 't' and not len(t) for run in runs for t in run),
+                 'table caption contains a field, number or other unsupported control')
+        # Retain the caption box, paragraph and first text face as an empty input slot.
+        for paragraph in paragraphs[1:]:
+            sub.remove(paragraph)
+        paragraph = paragraphs[0]
+        first = next((r for r in paragraph.findall(HP + 'run') if text_of(r).strip()), paragraph.find(HP + 'run'))
+        for child in list(paragraph):
+            if child is not first:
+                paragraph.remove(child)
+        for child in list(first):
+            first.remove(child)
     heads, size, feet = spec.get('headerRows', 1), spec.get('unitRows', 1), spec.get('footerRows', 0)
     rows = table.findall(HP + 'tr')
     need(len(rows) >= heads + size + feet, 'table has fewer rows than headerRows + unitRows + footerRows')
@@ -334,11 +393,19 @@ def normalize_table(section, header_xml, spec):
     for cell in header_cells:
         for paragraph in cell.iter(HP + 'p'):
             paragraph.set('paraPrIDRef', own_shape(header_xml, paragraph.get('paraPrIDRef'), not spec.get('keepWrap')).get('id'))
-    for cell in unit_cells + footer_values:
+    empty_styles = {}
+    for index, cell in enumerate(unit_cells + footer_values):
         sub = cell.find(HP + 'subList')
         if sub.get('lineWrap') == 'SQUEEZE':  # "한 줄로 입력" shrinks a long outline value to fit one line
             sub.set('lineWrap', 'BREAK')
         paragraphs = sub.findall(HP + 'p')
+        first_run = paragraphs[0].find(HP + 'run')
+        original_style = first_run.get('charPrIDRef')
+        value_style = original_style
+        if index < len(unit_cells) and spec.get('repeat', True):
+            value_style = value_character_style(paragraphs, first_run)
+            if value_style != original_style:
+                empty_styles[str(index)] = unsqueezed(header_xml, original_style)
         for extra in paragraphs[1:]:
             sub.remove(extra)
         keep = paragraphs[0]
@@ -348,7 +415,7 @@ def normalize_table(section, header_xml, spec):
                 keep.remove(child)
         for child in list(runs[0]):
             runs[0].remove(child)
-        runs[0].set('charPrIDRef', unsqueezed(header_xml, runs[0].get('charPrIDRef')))
+        runs[0].set('charPrIDRef', unsqueezed(header_xml, value_style))
         shape = own_shape(header_xml, keep.get('paraPrIDRef'), not spec.get('keepWrap'))
         if cell.find(HP + 'cellAddr').get('colAddr') == str(spec.get('prefixColumn', 0)) and spec.get('firstColumnPrefix') and int(cell.find(HP + 'cellAddr').get('rowAddr')) < heads + size:
             shape.find(HH + 'align').set('horizontal', 'LEFT')  # justified lines widen the space after the prefix
@@ -359,6 +426,8 @@ def normalize_table(section, header_xml, spec):
                for row in rows]
     table.find(HP + 'sz').set('height', str(sum(heights)))  # rows dropped; Hangul lays out the real height
     return dict(headerRows=heads, unitRows=size, headerCells=len(header_cells), unitCells=len(unit_cells),
+                **({'caption': True} if captions else {}),
+                **({'emptyValueStyles': empty_styles} if empty_styles else {}),
                 repeat=spec.get('repeat', True), header=header, **({'fixedCells': fixed} if fixed else {}),
                 **({'footerRows': feet, 'footerCells': len(footer_values), 'footerLabelCells': labels} if feet else {}),
                 **({'rowLabels': row_labels} if row_labels else {}),
@@ -375,15 +444,21 @@ def blank_png():
     return pixmap.tobytes('png')
 
 
-def write_part(raw, target, section, header, preview=None):
+def write_part(raw, target, section, header, preview=None, extra_sections=None):
     with zipfile.ZipFile(raw) as package:
         infos = package.infolist()
         data = {info.filename: package.read(info) for info in infos}
     data['Contents/section0.xml'] = etree.tostring(section, xml_declaration=True, encoding='UTF-8', standalone=True)
+    for name, extra in (extra_sections or {}).items():
+        data[name] = etree.tostring(extra, xml_declaration=True, encoding='UTF-8', standalone=True)
     hpf = data['Contents/content.hpf'].decode('utf-8')
     hpf = re.sub(r'<opf:title[^>]*?(?:/>|>.*?</opf:title>)', '<opf:title/>', hpf, flags=re.S)
     hpf = re.sub(r'(<opf:meta name="(?:creator|lastsaveby)" content="text">)[^<]*', r'\1', hpf)
-    used = {image.get('binaryItemIDRef') for image in section.iter() if image.get('binaryItemIDRef')}
+    extra_names = sorted((n for n in data if re.fullmatch(r'Contents/section[1-9]\d*\.xml', n)),
+                         key=lambda n: int(re.search(r'\d+', n).group()))
+    retained = [section]
+    section_roots = [section, header] + [etree.fromstring(data[n]) for n in extra_names]
+    used = {el.get('binaryItemIDRef') for root in section_roots for el in root.iter() if el.get('binaryItemIDRef')}
     for item in re.findall(r'<opf:item [^>]*?href="BinData/[^"]*"[^>]*/>', hpf):  # images no paragraph shows
         name = re.search(r'id="([^"]*)"', item).group(1)
         if name not in used:
@@ -392,9 +467,11 @@ def write_part(raw, target, section, header, preview=None):
             infos = [info for info in infos if info.filename != href]
     # A block that ends where the source's next section starts is saved with that section's empty first
     # paragraph as a section of its own; inserted, it adds an empty page before the next section break.
-    for name in [n for n in data if re.fullmatch(r'Contents/section[1-9]\d*\.xml', n)]:
-        extra = etree.fromstring(data[name])
-        if text_of(extra).strip() or any(extra.iter(HP + 'tbl', HP + 'pic', HP + 'container', HP + 'rect')):
+    for name, extra in zip(extra_names, section_roots[2:]):
+        controls = ('tbl', 'pic', 'container', 'rect', 'ole', 'footNote', 'endNote', 'newNum', 'fieldBegin', 'fieldEnd')
+        if (any(assembly_grid.inline_text(t).strip() for t in extra.iter(HP + 't'))
+                or next(extra.iter(*(HP + tag for tag in controls)), None) is not None):
+            retained.append(extra)
             continue
         sid = name[len('Contents/'):-len('.xml')]
         hpf = re.sub(rf'<opf:item id="{sid}" [^>]*/>|<opf:itemref idref="{sid}"[^>]*/>', '', hpf)
@@ -411,6 +488,7 @@ def write_part(raw, target, section, header, preview=None):
     with zipfile.ZipFile(target, 'w') as out:
         for info in infos:
             out.writestr(info, data[info.filename])
+    return retained
 
 
 def load(raw):
@@ -443,9 +521,26 @@ def use_truetype_faces(header, section):
 
 def prepare(name, spec, raw, out_dir, deep_indent):
     section, header = load(raw)
+    extra_sections = {}
     # The block-save trailer takes the page break of the source paragraph after the range; inserted, it would start
     # a page. Page breaks come from the outline (pageBreakBefore) or the part's own "pageBreakBefore".
     section.findall(HP + 'p')[-1].set('pageBreak', '0')
+    if spec.get('nextPageHiding'):
+        # A native selection ending at the next paragraph's start can take its page-number control.
+        trailer = section.findall(HP + 'p')[-1]
+        if not text_of(trailer).strip():
+            for flag in trailer.findall(f'{HP}run/{HP}ctrl/{HP}pageHiding'):
+                if dict(flag.attrib) == spec['nextPageHiding']:
+                    ctrl = flag.getparent()
+                    ctrl.remove(flag)
+                    if not len(ctrl):
+                        ctrl.getparent().remove(ctrl)
+    if spec.get('initialPageHiding'):
+        first = section.findall(HP + 'p')[0]
+        if first.find(f'{HP}run/{HP}ctrl/{HP}pageHiding') is None:
+            ctrl = etree.Element(HP + 'ctrl')
+            etree.SubElement(ctrl, HP + 'pageHiding', attrib=spec['initialPageHiding'])
+            first.findall(HP + 'run')[-1].insert(0, ctrl)
     if not spec.get('keepFaces'):  # a cover may keep its display faces: centred lines carry no indents to drift
         use_truetype_faces(header, section)
     if spec.get('dropPictures'):  # an agency logo on a cover is the source's mark, not its layout
@@ -559,14 +654,92 @@ def prepare(name, spec, raw, out_dir, deep_indent):
             deep_section, deep_header = copy.deepcopy(section), copy.deepcopy(header)
             margin(deep_header, deep_section, body_paragraphs(deep_section)[0], 'left', spec['baseLeftHwp'] + deep_indent)
             variants.append((f'{name}-deep', dict(entry, depth=1), deep_section, deep_header))
+    elif kind == 'sourceGrid':
+        tables = list(section.iter(HP + 'tbl'))
+        need(len(tables) == 1 and assembly_grid.supported(tables[0]), 'saved grid contains another object')
+        need(next(section.iter(*(HP + tag for tag in ('pic', 'ole', 'container', 'rect', 'footNote', 'endNote', 'fieldBegin'))), None) is None,
+             'source grid range also contains a picture, drawing, note or field')
+        table = tables[0]
+        slots = assembly_grid.slots(table)
+        values = [getattr(element, key) for element, key in slots]
+        markers = [f'[{index+1}]' for index in range(spec['slotCount'])]
+        if len(slots) != spec['slotCount'] or assembly_grid.fingerprint(values) != spec['slotHash']:
+            groups = assembly_grid.saved_slot_groups(values, spec.get('slotLengths', []), spec['slotHash'])
+            need(groups is not None, 'native-saved grid text differs from the selected source range')
+            entry['slotGroups'] = groups
+            markers = list(assembly_grid.join_slots(markers, groups))
+        for (element, key), marker in zip(slots, markers):
+            setattr(element, key, marker)
+        if 'sourcePosition' in spec:
+            table.find(HP + 'pos').attrib.update(spec['sourcePosition'])
+        entry.update(variablePart=spec['variablePart'], slotCount=spec['slotCount'], originalSlotHash=spec['slotHash'])
+    elif kind == 'formatted':
+        paragraphs = body_paragraphs(section)
+        need(len(paragraphs) == 1, 'formatted paragraph range changed')
+        para = paragraphs[0]
+        slots = [q for r in para.findall(HP + 'run') for q in r.findall(HP + 't') if q.text]
+        need(all(len(q) == 0 for q in slots), 'formatted text contains inline controls')
+        if 'textHash' in spec:
+            text = ''.join(q.text for q in slots)
+            need(hashlib.sha256(text.encode('utf-8')).hexdigest() == spec['textHash'],
+                 'formatted paragraph content differs from source range')
+        if len(slots) != spec['slotCount'] and 'runLengths' in spec:
+            # Hangul merges adjacent equivalent character styles during block saving. Recreate
+            # the original text slots within that same saved run only at verified boundaries.
+            lengths = iter(spec['runLengths'])
+            expanded = []
+            for slot in slots:
+                remaining = len(slot.text)
+                index = slot.getparent().index(slot)
+                while remaining:
+                    size = next(lengths, 0)
+                    need(0 < size <= remaining, 'formatted text run boundary changed')
+                    clone = copy.deepcopy(slot)
+                    slot.getparent().insert(index, clone)
+                    expanded.append(clone)
+                    remaining -= size
+                    index += 1
+                slot.getparent().remove(slot)
+            slots = expanded
+        need(len(slots) == spec['slotCount'], 'formatted text run count changed')
+        para.set('pageBreak', '0')  # the outline owns the break
+        for idx, slot in enumerate(slots):
+            slot.text = f'[{idx + 1}]'
+        entry.update(slotCount=len(slots), role=spec['role'])
     elif kind == 'spacer':
         need(not body_paragraphs(section), 'spacer part must be empty')
     elif kind == 'block':
+        with zipfile.ZipFile(raw) as saved:
+            names = sorted((n for n in saved.namelist() if re.fullmatch(r'Contents/section[1-9]\d*\.xml', n)),
+                           key=lambda n: int(re.search(r'\d+', n).group()))
+            extra_sections = {n: etree.fromstring(saved.read(n)) for n in names}
+        sections = [section, *extra_sections.values()]
+        top = [p for root in sections for p in root.findall(HP+'p')]
+        boundary = spec.get('nextTableBoundary')
+        if boundary:
+            expected = spec['range'][1] - spec['range'][0]
+            extra_tables = [t for p in top[expected:] for t in p.findall(f'{HP}run/{HP}tbl')]
+            if extra_tables:
+                if (len(top) == expected + 1 and len(extra_tables) == 1 and boundary['prefix'] is not None
+                        and assembly_grid.plain_prefix_hash(top[:expected]) == boundary['prefix']
+                        and assembly_grid.boundary_table_hash(top[-1]) == boundary['table']):
+                    # The next paragraph's table came with the selection endpoint. Keep its trailer paragraph.
+                    extra_tables[0].getparent().remove(extra_tables[0])
+                else:
+                    entry['rangeReview'] = '저장 범위 뒤 표가 다음 문단의 표와 일치하는지 확인해야 합니다.'
+        for anchor in spec.get('blockAnchors', []):
+            need(anchor['paragraph'] < len(top), 'floating table paragraph missing from saved range')
+            paragraph = top[anchor['paragraph']]
+            tables = paragraph.findall(f'{HP}run/{HP}tbl')
+            need(anchor['table'] < len(tables), 'floating table missing from saved range')
+            tables[anchor['table']].find(HP + 'pos').attrib.update(anchor['position'])
+
         # A part kept as the source has it (an irregular table, a paragraph with footnotes): no placeholder, no
         # numbering. Its source wording ships, so every text is listed for the person to review, and lines that look
         # like dates or numbered titles (the outline's numbering does not count them) are listed apart.
-        texts = [piece.strip() for t in section.iter(HP + 't') for piece in [t.text, *(c.tail for c in t)] if piece and piece.strip()]
-        lines = [''.join(t.text or '' for run in p.findall(HP + 'run') for t in run.findall(HP + 't')).strip() for p in section.findall(HP + 'p')]
+        texts = [piece.strip() for root in sections for t in root.iter(HP + 't')
+                 for piece in [t.text, *(c.tail for c in t)] if piece and piece.strip()]
+        lines = [''.join(assembly_grid.inline_text(t) for t in p.findall(f'{HP}run/{HP}t')).strip() for p in top]
         entry.update(texts=texts,
                      numberedLines=[line for line in lines if re.match(r'^([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]|\d{1,2}\.|[가-하]\.|\d{1,2}\))\s', line)],
                      reviewTexts=[text for text in texts if re.search(r'(19|20)\d\d|\d{1,2}\.\s?\d{1,2}\.', text)])
@@ -593,19 +766,29 @@ def prepare(name, spec, raw, out_dir, deep_indent):
     written = []
     for part_name, part_entry, part_section, part_header in [(name, entry, section, header), *variants]:
         target = out_dir / 'parts' / f'{part_name}.hwpx'
-        write_part(raw, target, part_section, part_header, '\n'.join(previews))
+        retained = write_part(raw, target, part_section, part_header, '\n'.join(previews), extra_sections)
+        pictures = [pic for root in retained for pic in root.iter(HP + 'pic')]
+        if pictures:
+            part_entry['sourcePictures'] = len(pictures)
+            part_entry['pictureDescriptions'] = [p.findtext(HP + 'shapeComment', '') for p in pictures]
         written.append((part_name, dict(part_entry, file=f'parts/{part_name}.hwpx', sha256=sha(target))))
     return written
 
 
-def leftover_wording(path, allowed):
+def leftover_wording(path, allowed, picture_descriptions=()):
     """Text of a prepared part (body, preview text, title metadata) that is neither a placeholder,
     an allowed header nor symbols/spaces."""
-    section, _ = load(path)
     with zipfile.ZipFile(path) as package:
+        names = sorted((n for n in package.namelist() if re.fullmatch(r'Contents/section\d+\.xml', n)),
+                       key=lambda n: int(re.search(r'\d+', n).group()))
+        sections = [etree.fromstring(package.read(n)) for n in names]
         hpf = package.read('Contents/content.hpf').decode('utf-8')
         preview = package.read('Preview/PrvText.txt').decode('utf-8')
-    text = ''.join(t.text or '' for t in section.iter(HP + 't')) + preview + ''.join(re.findall(r'<opf:title[^>]*>(.*?)</opf:title>', hpf, re.S))
+    # Retained picture descriptions must be explicitly inventoried as source content.
+    descriptions = [p.findtext(HP + 'shapeComment', '') for s in sections for p in s.iter(HP + 'pic')]
+    if descriptions != list(picture_descriptions):
+        return 'unreviewed source picture or picture description'
+    text = ''.join(''.join(t.itertext()) for section in sections for t in section.iter(HP + 't')) + preview + ''.join(re.findall(r'<opf:title[^>]*>(.*?)</opf:title>', hpf, re.S))
     for value in sorted(allowed, key=len, reverse=True):
         text = text.replace(value, '')
     return re.sub(r'[\s◦○\-‧※·⇒⇨□◈.\uf06d]', '', text)
@@ -686,10 +869,12 @@ def tables_as_char(source, paragraphs, target):
     sections = {name: etree.fromstring(data[name]) for name in names}
     top = [p for name in names for p in sections[name].findall(HP + 'p')]  # numbered on through all sections, as Hangul does
     for index in paragraphs:
-        tables = top[index].findall(f'.//{HP}tbl')
+        tables = top[index].findall(f'{HP}run/{HP}tbl')
         need(tables, f'paragraph {index} holds no table')
         for table in tables:
-            table.find(HP + 'pos').attrib.update({'treatAsChar': '1', 'vertOffset': '0', 'horzOffset': '0'})
+            pos = table.find(HP + 'pos')
+            if pos.get('treatAsChar') != '1':
+                pos.attrib.update({'treatAsChar': '1', 'vertOffset': '0', 'horzOffset': '0'})
         for lines in top[index].findall(HP + 'linesegarray'):
             top[index].remove(lines)
     for name in names:
@@ -721,11 +906,16 @@ def main():
         need(args.alt_source, 'the map names altSource; pass --alt-source')
         sources[True] = Path(args.alt_source).resolve(strict=True)
         need(sha(sources[True]) == part_map['altSource']['sha256'], 'alt source differs from the part map hash')
-    floating = [spec['range'][0] for spec in part_map['parts'].values() if spec.get('tableAsChar') and not spec.get('fromAltSource')]
+    floating = sorted({spec['range'][0] + anchor['paragraph'] for spec in part_map['parts'].values()
+                       if spec.get('tableAsChar') and not spec.get('fromAltSource')
+                       for anchor in spec.get('blockAnchors', [{'paragraph': 0}])})
     if floating:  # block save drops a table that is not treated as a character, so save from a copy where it is
         sources[False] = tables_as_char(source, floating, work / 'source-tables-as-char.hwpx')
     for alt, path in sources.items():
-        blocks = [dict(name=name, start=spec['range'][0], end=spec['range'][1], path=str(raw_dir / f'{name}.hwpx'),
+        with zipfile.ZipFile(path) as package:
+            top_count = sum(len(etree.fromstring(package.read(n)).findall(HP+'p')) for n in package.namelist()
+                            if re.fullmatch(r'Contents/section\d+\.xml', n))
+        blocks = [dict(name=name, start=spec['range'][0], end=spec['range'][1], allowDocEnd=spec['range'][1] == top_count, path=str(raw_dir / f'{name}.hwpx'),
                        **({'check': spec['check']} if 'check' in spec else {}))
                   for name, spec in part_map['parts'].items() if bool(spec.get('fromAltSource')) == alt]
         renders = [dict(part=str(source), pdf=str(Path(args.render_source).resolve()))] if args.render_source and not alt else []
@@ -742,13 +932,16 @@ def main():
             continue  # a block ships its source wording on purpose; its texts are listed in the manifest for review
         placeholders = entry.get('placeholder', {})
         allowed = flat(placeholders.values()) if isinstance(placeholders, dict) else [placeholders]
+        if entry['kind'] in ('formatted', 'sourceGrid'):
+            allowed += [f'[{idx+1}]' for idx in range(entry['slotCount'])]
         allowed += [entry['numberPlaceholder']] if 'numberPlaceholder' in entry else []
         allowed += part_map['parts'].get(name, {}).get('keep', [])  # fixed labels of the design, such as [요약]
         allowed += part_map['parts'].get(name, {}).get('table', {}).get('fixedTexts', [])
         allowed += part_map['parts'].get(name, {}).get('table', {}).get('footerLabels', [])
         allowed += [row['label'] for row in entry.get('table', {}).get('rowLabels', [])]  # names of a fixed table's rows
         allowed += [entry['symbol']] if entry.get('symbol') else []  # the source's own leading symbol
-        left = leftover_wording(out_dir / entry['file'], allowed + entry.get('table', {}).get('header', []))
+        left = leftover_wording(out_dir / entry['file'], allowed + entry.get('table', {}).get('header', []),
+                                entry.get('pictureDescriptions', []))
         need(not left, f'part {name}: source wording left in the prepared part: {left[:60]!r}')
 
     # chapter boxes are measured in the run that checks the hanging indents: one Hangul start fewer

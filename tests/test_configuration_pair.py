@@ -20,6 +20,17 @@ class ConfigurationPair(unittest.TestCase):
         return result
     def test_missing_pair_blocked(self):
         with self.assertRaisesRegex(ValueError,'DESKTOP_NOT_CONFIGURED'):native.configuration_pair(self.skill,self.home)
+    def test_long_timeout_only_reaches_preflight_for_an_open_only_pdf(self):
+        source=self.base/'test.hwpx';source.write_bytes(b'fixture')
+        pdf=self.base/'paper.pdf'
+        for mode,out,dest,time,preflight,plan in [('SaveAs',self.base/'out.hwpx',pdf,301,False,None),
+                ('OpenOnly',None,None,301,False,None),('OpenOnly',None,pdf,901,False,None),
+                ('OpenOnly',None,pdf,301,True,None),('OpenOnly',None,pdf,301,False,{})]:
+            with self.assertRaisesRegex(ValueError,'invalid native mode/timeout'):
+                native.run(source,mode,out,dest,self.base/'run','ordinary-shell',time,preflight,composition=plan)
+        with patch.object(native,'dependencies',side_effect=ValueError('preflight reached')):
+            with self.assertRaisesRegex(ValueError,'preflight reached'):
+                native.run(source,'OpenOnly',None,pdf,self.base/'run','ordinary-shell',900)
     def test_package_copy_uses_current_desktop_pair(self):
         expected=self.pair(self.home/'skills');self.assertEqual(native.configuration_pair(self.skill,self.home),expected)
     def test_local_candidate_pair_takes_precedence(self):

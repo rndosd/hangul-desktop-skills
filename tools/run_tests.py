@@ -5,6 +5,8 @@ import subprocess, sys
 ROOT=Path(__file__).resolve().parents[1]
 SKILL=ROOT/'plugins/hancom-desktop/skills/hwpx'
 commands=[
+    [sys.executable,'-X','utf8','-B',str(ROOT/'tests/test_assembly_registration.py')],
+    [sys.executable,'-X','utf8','-B',str(ROOT/'tests/test_section_assembly.py')],
     [sys.executable,'-X','utf8','-B',str(ROOT/'tests/test_basic_forms.py')],
     [sys.executable,'-X','utf8','-B',str(ROOT/'tests/test_configuration_pair.py')],
     [sys.executable,'-X','utf8','-B',str(ROOT/'tests/test_portable_font.py')],

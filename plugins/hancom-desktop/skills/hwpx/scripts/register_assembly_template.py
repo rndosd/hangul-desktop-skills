@@ -3,8 +3,7 @@
   1. propose_assembly_map.py: part map and self-reproduction outline
   2. build_assembly_template.py: parts and manifest; a part that fails to build is redrawn as a block
      (its role, or its paragraph for a table) and the build runs again
-  3. check 1, self reproduction, no large misalignment: about the source's page count (source pages from its saved
-     line positions), no empty page, chapter numbers as in the source; lines may move between pages
+  3. check 1, self reproduction, no large misalignment: the physical pages printed by Hangul, their orientation and boundaries, no empty page, chapter numbers as in the source; lines may move between pages
   4. check 2, other lengths: a "more" outline (more lines and rows, longer texts) and a "fewer" one must assemble
      (PASS_NATIVE). Each step opens Hangul once; the source PDF is printed inside the build's run.
   5. report.json: the checks, the blocks and their source wording to review, pages to look at
@@ -27,6 +26,7 @@ TASK = HERE / 'Invoke-HangulTask.ps1'
 sys.path.insert(0, str(HERE))
 from propose_assembly_map import propose  # noqa: E402
 from build_assembly_template import NO_WINDOW  # noqa: E402
+from assembly_toc import title_key, toc_links
 
 
 def settle(limit=60):
@@ -56,7 +56,16 @@ def build(work, attempt, part_map, source, source_pdf):
                           capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=NO_WINDOW)
     (folder / 'build.log').write_text(done.stdout + done.stderr, encoding='utf-8')
     failed = re.findall(r'part ([\w-]+): (.*)', done.stderr)
-    return folder / 'catalog', (done.returncode == 0), failed[-1] if failed else (None, done.stderr.strip().splitlines()[-1:] or [''])
+    detail = done.stderr.strip().splitlines()[-1:] or ['build failed']
+    for receipt in (folder / 'work').glob('*.result.json'):
+        try:
+            native_error = json.loads(receipt.read_text(encoding='utf-8-sig')).get('error')
+        except (ValueError, OSError):
+            continue
+        if native_error:
+            detail = [native_error]
+            break
+    return folder / 'catalog', (done.returncode == 0), failed[-1] if failed else (None, detail[0])
 
 
 def assemble(catalog, template_id, outline, work, name):
@@ -70,31 +79,58 @@ def assemble(catalog, template_id, outline, work, name):
     try:
         result = json.loads(done.stdout)
     except json.JSONDecodeError:
-        return dict(status='FAIL_RUN', error=(done.stdout + done.stderr)[-600:])
+        return dict(status='FAIL_RUN', pages=None, blocks=[], error=(done.stdout + done.stderr)[-600:])
+    evidence = result.get('classification', {}).get('evidence', {})
+    reason = result.get('error') or result.get('reason')
+    receipt = result.get('receiptPath')
+    if not reason and receipt and Path(receipt).is_file():
+        reason = json.loads(Path(receipt).read_text(encoding='utf-8-sig')).get('error')
     return dict(status=result.get('status'), pages=result.get('pages'), assembly=result.get('assembly'),
-                blocks=result.get('blocks', []), substitutions=result.get('substitutions', []),
-                error=result.get('error') or result.get('reason'), pdf=str(work / f'{name}.pdf'))
+                **({'receiptPages':result['receiptPages']} if 'receiptPages' in result else {}),
+                baseOpenFailed=bool(evidence.get('comCreated') and evidence.get('firstOpen') is False),
+                blocks=result.get('blocks', []), substitutions=result.get('substitutions', []), tocCorrection=result.get('tocCorrection'),
+                error=reason, **({'pdf': str(work / f'{name}.pdf')} if (work / f'{name}.pdf').is_file() else {}))
 
 
-def source_page_starts(source, start=0):
-    """Text of the paragraph that starts each page of the source, from the line positions Hangul saved
-    (they restart at 0 on every page); a PDF of the source may print two pages per sheet. With start (a top
-    paragraph index), only the pages from the one that paragraph opens."""
-    import zipfile
+def pdf_pages(path):
+    """Physical pages of Hangul's PDF, including orientation, first line and low text coverage."""
+    import pymupdf
+    result = []
+    with pymupdf.open(path) as doc:
+        for page in doc:
+            words = page.get_text('words', sort=True)
+            lines = {}
+            for word in words:
+                lines.setdefault(round(word[1] / 3), []).append(word)
+            text = [''.join(w[4] for w in sorted(row, key=lambda w: w[0])) for _, row in sorted(lines.items())]
+            body = [line for line in text if not re.fullmatch(r'-?\d+-?', line)]
+            result.append(dict(start=body[0][:16] if body else '', orientation='landscape' if page.rect.width > page.rect.height else 'portrait',
+                               sparse=len(body) < 3 and not page.get_image_info() and not page.get_drawings()))
+    return result
+
+
+
+
+def structural_counts(source):
+    from zipfile import ZipFile
+    from collections import Counter
     from lxml import etree
-    hp = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
-    with zipfile.ZipFile(source) as package:
-        names = sorted((n for n in package.namelist() if re.fullmatch(r'Contents/section\d+\.xml', n)), key=lambda n: int(re.search(r'\d+', n).group()))
-        paragraphs = [p for n in names for p in etree.fromstring(package.read(n)).findall(hp + 'p')]  # all sections, in order
-    starts, last = [], None
-    for index, p in enumerate(paragraphs):
-        lines = p.find(hp + 'linesegarray')
-        if lines is None or not len(lines):
-            continue
-        if last is None or int(lines[0].get('vertpos')) < last or index == start:
-            starts.append((index, re.sub(r'\s+', '', ''.join(p.itertext()))))
-        last = int(lines[-1].get('vertpos'))
-    return [text for index, text in starts if index >= start]
+    counts = Counter()
+    with ZipFile(source) as z:
+        for n in z.namelist():
+            if not re.fullmatch(r'Contents/section\d+\.xml', n):
+                continue
+            counts['sections'] += 1
+            root = etree.fromstring(z.read(n))
+            for el in root.iter():
+                tag = etree.QName(el).localname
+                if tag in ('tbl', 'pic', 'header', 'footer', 'pageNum', 'newNum'):
+                    counts[tag] += 1
+                if tag == 'fieldBegin':
+                    counts['fieldBegin:' + el.get('type', '(unspecified)')] += 1
+                if tag == 'cellSpan' and max(int(el.get('colSpan', '1')), int(el.get('rowSpan', '1'))) > 1:
+                    counts['mergedCells'] += 1
+    return dict(counts)
 
 
 def same_start(found, expected):
@@ -102,20 +138,12 @@ def same_start(found, expected):
     return bool(found) and bool(expected) and (found[:6] in expected or expected[:6] in found)
 
 
-def page_starts(pdf):
-    """Top text line of every page, page numbers left out."""
-    import pymupdf
-    starts = []
-    with pymupdf.open(pdf) as document:
-        for page in document:
-            for clip in [page.rect]:
-                rows = {}  # words on one visual line, by height; the topmost line that is not a page number
-                for word in page.get_text('words', clip=clip):
-                    rows.setdefault(round(word[1] / 3), []).append(word)
-                lines = [''.join(w[4] for w in sorted(rows[y], key=lambda w: w[0])) for y in sorted(rows)]
-                lines = [line for line in lines if not re.fullmatch(r'-?\d+-?', line)]
-                starts.append(lines[0][:12] if lines else '')  # an empty page counts, and matches no source page
-    return starts
+def page_boundary_problems(source_starts, output_starts):
+    if len(source_starts) != len(output_starts):
+        return [f'실측 쪽 수 차이: 원본 {len(source_starts)}, 재현 {len(output_starts)}']
+    if any(x != y and not same_start(x, y) for x, y in zip(output_starts, source_starts)):
+        return ['쪽 시작 문구가 달라 목차·붙임·페이지 경계를 대조해야 합니다.']
+    return []
 
 
 def empty_blocks(folder, part_map):
@@ -126,9 +154,17 @@ def empty_blocks(folder, part_map):
     for name, part in manifest['parts'].items():
         if part['kind'] != 'block':
             continue
+        if part.get('rangeReview'):
+            found.append(f'{name}: {part["rangeReview"]}')
         with zipfile.ZipFile(folder / part['file']) as package:
-            section = package.read('Contents/section0.xml').decode('utf-8')
-        if not re.search(r'<hp:t>[^<]*\S|<hp:tbl |<hp:pic ', section):
+            from lxml import etree
+            hp = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
+            sections = (etree.fromstring(package.read(n)) for n in package.namelist()
+                        if re.fullmatch(r'Contents/section\d+\.xml', n))
+            populated = any(any(''.join(t.itertext()).strip() for t in section.iter(hp+'t'))
+                            or next(section.iter(hp+'tbl', hp+'pic', hp+'fieldBegin', hp+'newNum'), None) is not None
+                            for section in sections)
+        if not populated:
             found.append(f'빈 블록: {name} (원본 문단 {part_map["parts"][name]["range"]})')
     return found
 
@@ -138,7 +174,15 @@ def cover_problems(pdf, cover):
     header the source carried, or a label holding the title, show here)."""
     import pymupdf
     with pymupdf.open(pdf) as document:
-        lines = [re.sub(r'\s+', '', line) for line in document[0].get_text(sort=True).splitlines()]
+        lines = []
+        seen = set()
+        for line in document[0].get_text('dict')['blocks']:
+            for row in line.get('lines', []):
+                value = ''.join(span['text'] for span in row['spans']).strip()
+                key = (value, tuple(round(v / 2) for v in row['bbox']))
+                if value and key not in seen:
+                    seen.add(key)
+                    lines.append(re.sub(r'\s+', '', value))
     lines = [line for line in lines if line]
     text = ''.join(lines)
     title = re.sub(r'\s+', '', cover.get('title', ''))
@@ -191,6 +235,8 @@ def variants(outline, part_map):
         for node in o['nodes']:
             if node['t'] == 'chapter':
                 node['text'] += ' 및 세부 운영 방안'
+            elif node['t'] == 'formatted':
+                node['runs'][-1] += ' (추가 설명)'
             elif 'text' in node:
                 node['text'] = node['text'] + ', ' + node['text']
         o['cover']['title'] += '(세부 운영 계획)'
@@ -198,6 +244,8 @@ def variants(outline, part_map):
     out = {}
     for name, change in (('more', more), ('fewer', fewer)):
         value = copy.deepcopy(outline)
+        for node in value['nodes']:
+            node.pop('sourceGrid', None)  # variant rows are filled by the ordinary repeatable table
         change(value)
         out[name] = value
     return out
@@ -215,7 +263,12 @@ def main():
     work.mkdir(parents=True, exist_ok=False)
     report, exclude = dict(source=str(source), id=args.id, demoted=[]), []
     for attempt in range(1, args.retries + 2):
-        part_map, outline, summary = propose(source, args.id, exclude, args.start)
+        try:
+            part_map, outline, summary = propose(source, args.id, exclude, args.start)
+        except ValueError as exc:
+            report.update(status='FAIL_BUILD', stage='source proposal', error=str(exc))
+            write(work / 'report.json', report)
+            return 1
         catalog, ok, (failed, message) = build(work, attempt, part_map, source, work / 'source.pdf')
         if ok:
             break
@@ -230,38 +283,74 @@ def main():
     write(work / 'map.json', part_map)
     write(work / 'outline.json', outline)
     report.update(proposal=summary, catalog=str(catalog))
+    source_layout = pdf_pages(work / 'source.pdf')
+    report['sourceMeasurement'] = dict(pages=len(source_layout), layout=source_layout)
     # check 1: self reproduction against the source's own pages (source.pdf came from the build)
     repro = assemble(catalog, args.id, outline, work, 'repro')
-    check1 = dict(status=repro['status'], pages=repro['pages'], blocks=repro['blocks'])
-    if repro['status'] == 'PASS_NATIVE':
-        expected = source_page_starts(source, part_map['parts']['cover']['range'][0])
-        found = page_starts(work / 'repro.pdf')
-        # Lines may move between pages (letter spacing an author squeezed by hand does not carry over); only large
-        # misalignments fail: another page count, an empty page, or chapter numbers that differ from the source's.
+    check1 = dict(status=repro['status'], sourcePages=len(source_layout), pages=repro['pages'], blocks=repro['blocks'])
+    if 'receiptPages' in repro:
+        check1['receiptPages']=repro['receiptPages']
+    if repro['status'] in ('PASS_NATIVE', 'REVIEW_TOC'):
+        src = source_layout
+        out = pdf_pages(work / 'repro.pdf')
+        expected, found = [p['start'] for p in src], [p['start'] for p in out]
+        check1['pages'] = len(out)
         numbers = summary.get('chapterNumbers', [])
-        problems = []
-        if abs(len(found) - len(expected)) > max(1, round(len(expected) * 0.1)):
-            squeezed = summary.get('squeezedLines', 0)
-            problems.append(f'쪽 수가 크게 다름: 원본 {len(expected)}, 재현 {len(found)}'
-                            + (f' (원본이 자간을 줄여 한 줄에 맞춘 줄 {squeezed}개가 부품 모양으로 들어가 줄바꿈이 늘었을 수 있음)' if squeezed else ''))
+        problems = [repro['error']] if repro['status']=='REVIEW_TOC' else []
+        check1['tocCorrection'] = repro.get('tocCorrection')
+        counts = dict(source=structural_counts(source), reproduction=structural_counts(work / 'repro.hwpx'))
+        check1.update(measurement='native PDF physical pages', structure=counts, sourceLayout=src, reproductionLayout=out)
+        check1['toc'] = dict(source=toc_links(work / 'source.pdf',source),
+                             reproduction=toc_links(work / 'repro.pdf',work / 'repro.hwpx'))
+        broken = [entry for entry in check1['toc']['reproduction'] if entry['status'] == 'MISMATCH']
+        if broken:
+            problems.append(f'목차 번호와 실제 인쇄 쪽이 다른 항목 {len(broken)}개')
+        if ([title_key(e['title']) for e in check1['toc']['source']]
+                != [title_key(e['title']) for e in check1['toc']['reproduction']]):
+            problems.append('원본과 재현 PDF의 목차 제목 또는 항목 순서가 다릅니다.')
+        if args.start:
+            problems.append('부분 추출: 원본 PDF 전체와 등록 범위의 시작·끝 쪽을 대조해야 합니다.')
+        else:
+            problems += page_boundary_problems(expected, found)
+            if [p['orientation'] for p in src] != [p['orientation'] for p in out] and any(p['orientation'] == 'landscape' for p in src + out):
+                problems.append('원본과 재현 PDF의 가로 구역 쪽 위치 또는 길이가 다릅니다.')
+            if counts['source'] != counts['reproduction']:
+                problems.append('구역·표·병합셀·그림·머리말·번호·필드 종류별 개체 수 대조 필요')
+            sparse = [i for i, page in enumerate(out, 1) if page['sparse'] and (i > len(src) or not src[i-1]['sparse'])]
+            if sparse:
+                problems.append(f'원본 같은 위치보다 글이 적은 쪽: {sparse}')
         if '' in found:
             problems.append(f'빈 쪽: {[i + 1 for i, f in enumerate(found) if not f]}')
         if numbers and numbers != [str(n) for n in range(1, len(numbers) + 1)]:
             problems.append(f'장 번호가 원본과 다름: 원본 {numbers}, 조립은 1부터 차례로')
         # page counts alone pass a reproduction that lost a block or drew the cover wrong
-        problems += empty_blocks(catalog / args.id, part_map) + cover_problems(work / 'repro.pdf', outline['cover'])
+        problems += empty_blocks(catalog / args.id, part_map)
+        import pymupdf
+        with pymupdf.open(work / 'source.pdf') as original, pymupdf.open(work / 'repro.pdf') as assembled:
+            # Text outlined by overprinting may extract as many repeated words. Compare the actual cover image.
+            left, right = original[0].get_pixmap(), assembled[0].get_pixmap()
+            check1['identicalCoverImage'] = (left.width, left.height, left.digest) == (right.width, right.height, right.digest)
+        if args.start or not check1['identicalCoverImage']:
+            problems += cover_problems(work / 'repro.pdf', outline['cover'])
         check1.update(sourcePages=len(expected), sourcePageStarts=[e[:16] for e in expected], pageStarts=found,
                       sameStarts=sum(same_start(f, e) for f, e in zip(found, expected)), problems=problems, ok=not problems)
     else:
         check1.update(ok=False, error=repro['error'])
     report['check1'] = check1
     # check 2: other lengths
-    report['check2'] = {name: (lambda r: dict(status=r['status'], pages=r['pages'], ok=r['status'] == 'PASS_NATIVE', error=r['error']))(
-        assemble(catalog, args.id, value, work, f'v-{name}')) for name, value in variants(outline, part_map).items()}
+    if repro.get('baseOpenFailed'):
+        report['check2'] = {name: dict(status='NOT_RUN', pages=None, ok=False, error='같은 표지 부품을 한글에서 열 수 없음')
+                            for name in ('more', 'fewer')}
+    else:
+        report['check2'] = {name: (lambda r: dict(status=r['status'], pages=r['pages'], ok=r['status'] == 'PASS_NATIVE', error=r['error'],
+                                                  tocCorrection=r.get('tocCorrection'),
+                                                  **({'receiptPages':r['receiptPages']} if 'receiptPages' in r else {})))(
+            assemble(catalog, args.id, value, work, f'v-{name}')) for name, value in variants(outline, part_map).items()}
     report['status'] = 'PASS' if check1['ok'] and all(v['ok'] for v in report['check2'].values()) else 'REVIEW'
-    report['toReview'] = dict(blocks=[dict(part=b['used'], texts=b['texts'][:12], reviewTexts=b.get('reviewTexts', []),
+    report['toReview'] = dict(approval='PENDING', contentsAndAppendix='목차 각 번호와 실제 장·붙임 위치 및 그림 설명을 확인하세요.', blocks=[dict(part=b['used'], texts=b['texts'][:12], reviewTexts=b.get('reviewTexts', []),
                                            numberedLines=b.get('numberedLines', [])) for b in check1['blocks']],
-                              pdfs=[str(work / f'{n}.pdf') for n in ('source', 'repro', 'v-more', 'v-fewer')])
+                              pdfs=[str(work / f'{n}.pdf') for n in ('source', 'repro', 'v-more', 'v-fewer')
+                                    if (work / f'{n}.pdf').is_file()])
     write(work / 'report.json', report)
     print(json.dumps({k: report[k] for k in ('status', 'demoted', 'check2')} | {'check1': {k: v for k, v in check1.items() if k != 'blocks'}},
                      ensure_ascii=False, indent=1))

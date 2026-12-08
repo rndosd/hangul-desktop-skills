@@ -44,7 +44,17 @@ try {
             [void]$hwp.SetPos(0, 0, 0)
             if (-not $hwp.SelectText([int]$block.start, 0, [int]$block.end, 0)) {
                 # a range that ends with the document has no paragraph at its end: select from its start to the end
-                [void]$hwp.SetPos(0, [int]$block.start, 0); [void]$hwp.Run('MoveSelDocEnd')
+                if (!$block.allowDocEnd -or !$hwp.SetPos(0, [int]$block.start, 0)) { throw "RANGE_START_FAILED: $($block.name)" }
+                $caret = $hwp.GetPosBySet()
+                if ([int]$caret.Item('List') -ne 0 -or [int]$caret.Item('Para') -ne [int]$block.start -or [int]$caret.Item('Pos') -ne 0) {
+                    throw "RANGE_POSITION_MISMATCH: $($block.name)"
+                }
+                # Hwp.Run is a void method. Verify the position instead of testing its return value.
+                [void]$hwp.Run('MoveSelDocEnd')
+                $end = $hwp.GetPosBySet()
+                if ([int]$end.Item('List') -ne 0 -or [int]$end.Item('Para') -ne ([int]$block.end - 1)) {
+                    throw "RANGE_END_MISMATCH: $($block.name) expected $([int]$block.end - 1) actual $($end.Item('Para'))"
+                }
             }
             $set = $hwp.HParameterSet.HFileOpenSave
             [void]$hwp.HAction.GetDefault('FileSaveBlock_S', $set.HSet)
