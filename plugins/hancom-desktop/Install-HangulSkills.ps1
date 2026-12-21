@@ -154,3 +154,12 @@ Write-Output ('Skills installed. Backup: '+$backup)
 if(!$installClaude -and $Claude -eq 'Auto'){Write-Output 'Claude Code folder not found; skipped. Rerun with -Claude Yes to install for Claude Code too.'}
 if(!$python){Write-Warning 'Skills installed, but Python work is not ready. Install Python 3.12 or pass -PythonPath and rerun.'}
 if($security.status -ne 'reviewed_existing'){Write-Warning 'Native COM document work remains blocked: no reviewed security module selected. No DLL or registry value was installed.'}
+
+if($python -and !$NoDependencyInstall){
+    try {
+        & $python.exe -I -B (Join-Path $source 'skills/hwpx/scripts/install_gosu.py')
+        if($LASTEXITCODE -ne 0){throw 'Gosu setup failed.'}
+    } catch {
+        Write-Warning ("Gosu unavailable. Built-in authoring remains available. Retry Install.ps1. "+$_.Exception.Message)
+    }
+}

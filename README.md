@@ -12,7 +12,7 @@ Codex 또는 Claude Code에서 짧은 요청으로 HWPX 문서를 작성하고, 
 
 ## 한 스킬, 두 작성 경로
 
-받은 양식·등록 기본형이 있거나 기존 문서를 수정할 때는 이 스킬의 원본 보존 경로를 사용합니다. 양식 없는 새 문서는 별도로 준비한 [한글 고수](https://github.com/yoorrard/hangeul-gosu)로 조판할 수 있고, 준비되지 않았으면 기존 작성 기능을 사용합니다. 어느 쪽이든 제출·인쇄용은 실제 Windows 한글에서 검수합니다. 한글 고수는 이 패키지에 포함하거나 자동 설치하지 않습니다. [연결 환경과 사용 기준](plugins/hancom-desktop/skills/hwpx/references/new-document-gosu.md)
+받은 양식·등록 기본형이 있거나 기존 문서를 수정할 때는 이 스킬의 원본 보존 경로를 사용합니다. 양식 없는 새 문서는 설치 시 자동 연결한 [한글 고수](https://github.com/yoorrard/hangeul-gosu)로 조판할 수 있고, 준비되지 않았으면 기존 작성 기능을 사용합니다. 어느 쪽이든 제출·인쇄용은 실제 Windows 한글에서 검수합니다. 설치기는 GitHub에서 한글 고수(MIT)의 고정 버전을 내려받아 SHA-256을 확인하고 별도 Python 환경에 기본 조판용 Pillow와 lxml을 설치합니다. 기존 등록은 보존합니다. 설치를 건너뛰려면 -NoDependencyInstall을 사용하세요(기본 Python 의존성 설치도 생략). [연결 환경과 사용 기준](plugins/hancom-desktop/skills/hwpx/references/new-document-gosu.md)
 
 ## 자주 쓰는 양식은 먼저 기본형으로 등록하세요
 
