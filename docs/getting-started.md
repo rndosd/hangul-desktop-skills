@@ -2,6 +2,8 @@
 
 처음 사용하는 Windows 사용자를 위한 설명서입니다. 먼저 ZIP으로 PC 환경과 두 스킬을 준비한 다음 새 대화에서 사용합니다. 한 번 설치하면 Codex와 Claude Code 양쪽에서 사용할 수 있습니다. 설치 방법은 이 한 가지이며 별도의 플러그인 설치는 없습니다. 이 문서는 현재 GitHub main의 안내이며, 공개 베타의 확인 범위는 [지원 제한](known-limits.md)에 기록돼 있습니다.
 
+기본 설치 시 GitHub에서 한글 고수(MIT)를 받아 사용자 홈의 .config/hancom-desktop 아래 전용 환경에 연결합니다. Gosu: installed and verified 또는 existing registration verified가 표시되면 준비된 상태입니다. 실패하면 기본 작성 기능을 사용하며 네트워크와 기존 gosu.json 등록을 확인한 뒤 Install.ps1을 다시 실행하세요. -CheckOnly와 -NoDependencyInstall에서는 다운로드하지 않습니다. 추가 이미지·QR 기능용 패키지는 포함하지 않습니다.
+
 ## 1. 준비할 것
 
 | 준비물 | 설명 |
