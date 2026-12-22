@@ -258,7 +258,7 @@ def fill_table(section,shapes,spec,header,units,footer=None,caption=None,column_
         set_column_weights(table, column_weights)
     if spec.get('caption'):
         box = table.find(HP + 'caption')
-        need(box is not None, '등록한 캡션 자리가 표 부품에 없습니다.')
+        need(box is not None, '표 부품에 캡션 자리가 없습니다.')
         if caption is None:
             table.remove(box)
         else:
@@ -353,7 +353,7 @@ def formatted_instance(part, runs, target, grid_values=None):
             slots = [(el, 'text') for p in section.findall(HP + 'p') for r in p.findall(HP + 'run')
                      for el in r.findall(HP + 't') if el.text]
         else:
-            # The paired HWPX skill owns the same read-only slot order used to register these parts.
+            # Use the same slot order as the saved table.
             scripts = str(Path(__file__).resolve().parents[2] / 'hwpx/scripts')
             if scripts not in sys.path:
                 sys.path.append(scripts)
@@ -779,7 +779,7 @@ def build_plan(manifest, outline, tables_dir=None, notes=None):
                 part = parts.get(node['part'], {})
                 runs = node['runs']
                 need(part.get('kind') == 'formatted' and isinstance(runs, list) and len(runs) == part['slotCount'],
-                     f'{where}: formatted run count differs from registered style')
+                     f'{where}: formatted run count differs from template style')
                 for value in runs:
                     _text(value, where, placeholders, allow_empty=True)
                 need(tables_dir is not None, 'formatted paragraph needs an instance folder')

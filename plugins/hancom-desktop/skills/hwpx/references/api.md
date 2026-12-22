@@ -312,13 +312,6 @@ Hard gate 해석:
 `visual_review_required=True`가 된다. 이 경우 최종 제출 가능 주장 요건은
 [`evidence-contract.md`](evidence-contract.md)를 따른다.
 
-검증 예시:
-
-```bash
-python3 examples/10_create_with_builder.py
-python3 scripts/quickcheck.py --builder
-```
-
 ### Builder 관련 facade 확장
 
 builder가 사용하는 신규 facade 메서드는 직접 XML을 조작하지 않고도 주요 OWPML gap을
@@ -419,12 +412,6 @@ evidence = result["evidence"]
 반환된 `computedTable`은 document-plan table block으로 다시 사용할 수 있다.
 `evidence[]`는 operation, axis, source columns/rows, source value count, result를
 기록하므로 handoff나 검산 근거로 남긴다.
-
-검증 예시:
-
-```bash
-python3 examples/14_mail_merge_table_compute.py
-```
 
 ## TextExtractor
 
@@ -801,8 +788,7 @@ MCP 운영 계획서 경로에서 확인할 필드:
 > `verify_form_fill` 경로를 사용한다** —
 > [workflows-forms.md](workflows-forms.md) 참조. 이 template-formfit 쌍은 5.0
 > 경계에서 `ToolClassification.DEPRECATED`로 확정됐다: 기존 baseline 자동화
-> 호환으로 계속 동작하지만 새 사용은 금지이며, 제거는 다음 major다. 회귀 자산은
-> `examples/08_template_formfit.py`(quickcheck `--template-formfit` 게이트)다.
+> 호환으로 계속 동작하지만 새 사용은 금지이며, 제거는 다음 major다.
 
 `hwpx.template-formfit.baseline.v1`은 승인된 HWPX 양식을 보존하면서 특정
 anchor 아래의 placeholder scaffold와 표 영역만 채우는 계약이다.

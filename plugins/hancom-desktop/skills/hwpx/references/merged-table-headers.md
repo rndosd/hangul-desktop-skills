@@ -36,8 +36,7 @@ python -X utf8 scripts/safe_table_header.py apply source.hwpx candidate.hwpx --r
 {"schema":"hwpx.safe-table-header.v1","source_sha256":"inspect의 실제 SHA256","table":1,"header_rows":[1,2,3],"repeat_header":true,"alignment":"CENTER","vertical_align":"CENTER","margins_mm":{"left":1.5,"right":1.5,"top":1.5,"bottom":1.5},"row_heights_mm":[10,10,10]}
 ```
 
-반복만 켜려면 정렬/여백/높이를 생략한다. 머리글 문구는 [선택 텍스트 편집](selected-text-edit.md)의
-safe_edit.py inspect(table,row,column) → 정확한 target_id 계획 → dry-run → apply로 별도 편집한다.
+반복만 켜려면 정렬·여백·높이를 생략한다. 머리글 문구는 [원본 바로 고치기](source-template-reuse.md)의 `swap`으로 바꾼다.
 병합 영역의 소유 셀과 고유 문단을 지정하며 셀 전체 재쓰기를 하지 않는다.
 
 새 표는 create_new_document.compose의 새 문서 단계에서 public table.merge_cells를 사용할 수 있다.

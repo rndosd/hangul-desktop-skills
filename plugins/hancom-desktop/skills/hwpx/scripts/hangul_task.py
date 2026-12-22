@@ -26,13 +26,16 @@ def doctor():
     config=ROOT/'environment.json'
     if not config.is_file(): config=Path(os.environ.get('CODEX_HOME',str(Path.home()/'.codex')))/'skills/hwpx/environment.json'
     actual=activate();parser=actual.parent/'opc/xml_utils.py'
-    return dict(status='READY_LOCAL_TOOLS',skillRoot=str(ROOT),configuration=str(config),configurationExists=config.is_file(),python=sys.executable,hwpxModule=str(actual),parserSha256=sha(parser),runtime=identity(),commands=['doctor','schema table','swap','inspect','inspect-body','text-plan','text','layout','replace','table','source','source-check','batch','tool','compose','assemble','register','fill','preview'],writePermission='UNTESTED',native='NOT_CHECKED',securityModule='NOT_CHECKED')
+    return dict(status='READY_LOCAL_TOOLS',skillRoot=str(ROOT),configuration=str(config),configurationExists=config.is_file(),python=sys.executable,hwpxModule=str(actual),parserSha256=sha(parser),runtime=identity(),commands=['doctor','schema table','compare','swap','cell','pdf','layout-check','inspect','inspect-body','text-plan','text','layout','replace','table','source','source-check','batch','tool','compose','assemble','fill','preview'],writePermission='UNTESTED',native='NOT_CHECKED',securityModule='NOT_CHECKED')
 def schema(operation):
     return dict(schema=SCHEMA,operation='table',headers=['열 제목1','열 제목2'],reason='사용자 메모의 완료 업무 삭제와 새 업무 추가',operations=[dict(op='delete',key={'열 제목1':'삭제할 셀의 완전한 문구'}),dict(op='insert_after',key={'열 제목1':'기준 셀의 완전한 문구'},cells=['새 항목명: 설명까지 전체','다른 열 값'],heightHwpunit=2400)])
 def replace(source,output,old,new):
+    """One wording, one place: the swap engine with a single pair."""
     activate()
-    from safe_replace import replace as guarded
-    return guarded(source,output,old,new)
+    from source_swap import swap
+    result=swap(source,output,[dict(find=old,replace=new)])
+    need(result['status']=='PASS_STRUCTURE',"바꾸지 않았습니다: "+json.dumps(result.get('unresolved',[]),ensure_ascii=False))
+    return result
 
 def inspect_text(source, queries, output):
     from safe_edit import inspect_many, write_new_json
@@ -151,7 +154,86 @@ def run_tool(name, arguments):
     finally:sys.argv=previous
     return 0
 
+def sandbox_block():
+    """A result when this process runs in a sandbox account that cannot reach Hangul; checked before files are made."""
+    native_scripts=ROOT.parent/'hwpx-windows-finalize/scripts'
+    if not (native_scripts/'native_account.py').is_file():return None
+    sys.path.insert(0,str(native_scripts))
+    from native_account import sandbox_block as check
+    return check()
+
+def _grouped(warnings):
+    """Two examples of each kind; many short tails say one thing, not twenty."""
+    kinds={}
+    for text in warnings:kinds.setdefault(text.split(']')[0],[]).append(text)
+    return [line for found in kinds.values() for line in found[:2]+([f'{found[0].split("]")[0]}] 같은 경고 {len(found)-2}곳 더'] if len(found)>2 else [])]
+
+def _print_source(source, folder):
+    from zipfile import ZipFile, is_zipfile
+    from lxml import etree
+    if not is_zipfile(source):
+        return source
+    with ZipFile(source) as z:
+        if 'settings.xml' not in z.namelist():
+            return source
+        root = etree.fromstring(z.read('settings.xml'), etree.XMLParser(resolve_entities=False))
+        method = root.find(".//*[@name='PrintMethod']")
+        if method is None or not int(method.text or 0):
+            return source
+        method.text = '0'
+        copy_path = folder/'확인용.hwpx'
+        with ZipFile(copy_path, 'x') as out:
+            for info in z.infolist():
+                out.writestr(info, etree.tostring(root, encoding='UTF-8', xml_declaration=True)
+                             if info.filename == 'settings.xml' else z.read(info))
+        return copy_path
+
+
+def _rule_warnings(warnings):
+    groups = {}
+    for warning in warnings:
+        rule, _, example = warning.partition(']')
+        groups.setdefault(rule, []).append(example.strip())
+    return (['원본에서 온 서식이면 고치지 않습니다'] if groups else []) + [
+        f'{rule}] {len(items)}건 · {items[0]}' for rule, items in groups.items()]
+
+
+def to_pdf(source, pdf, timeout=120, original=None):
+    """One command for the print check: Hangul opens a copy read-only, exports the PDF, and every page is drawn for review."""
+    blocked=sandbox_block()
+    if blocked:return blocked
+    native_scripts=ROOT.parent/'hwpx-windows-finalize/scripts'
+    need((native_scripts/'run_native_job.py').is_file(),'paired native helper required')
+    sys.path.insert(0,str(native_scripts))
+    from run_native_job import run
+    pdf=Path(pdf).absolute()
+    folder=pdf.with_name(pdf.stem+'-확인')
+    need(not folder.exists() and not pdf.exists(),f'already exists: {pdf if pdf.exists() else folder}')
+    need(pdf.parent.is_dir(),'PDF를 둘 폴더가 없습니다.')
+    need(Path(source).is_file(),f'파일이 없습니다: {source}')
+    folder.mkdir()
+    before=sha(source)
+    printing=_print_source(source,folder)
+    result=run(printing,'OpenOnly',None,pdf,folder/'run','ordinary-shell',timeout)
+    result['sourceUnchanged']=sha(source)==before
+    if not result['sourceUnchanged']:result['status']='FAIL_SOURCE_CHANGED'
+    short={k:result[k] for k in ('status','reason','error','receiptPath','sourceUnchanged') if k in result}
+    if result['status']!='PASS_NATIVE':return dict(short,context=(result.get('context') or {}).get('error'))
+    if printing!=source:
+        short['printMethod']='원본은 한 장에 여러 쪽 인쇄로 저장되어 있고, PDF는 확인을 위해 한 장에 한 쪽으로 뽑았습니다.'
+    seen=preview(pdf,folder/'pages',source,original)
+    checked=layout_check(source)
+    from page_risk import message
+    told=message(spills=seen['pageLayout'].get('overflow',[]))
+    if told:short['tellUser']=told
+    return dict(short,pdf=str(pdf),pages=[page['image']['path'] for page in seen['pages']],
+                overflow=seen['pageLayout'].get('overflow',[]),fill=seen['pageLayout']['fill'],suggestions=seen['pageLayout']['suggestions'],
+                warnings=_rule_warnings(checked['warnings'])+checked['carried']+_grouped(seen['wrapAlignment']['warnings']+seen['pageLayout']['warnings']),
+                visual='NOT_CHECKED',nextStep='모든 쪽 그림을 직접 보고 빠진 내용, 옛 내용, 잘림, 어색한 쪽 나눔을 확인하세요.')
+
 def compose(request, output, pdf, run_dir, context, timeout=120):
+    blocked=sandbox_block()
+    if blocked:return blocked
     native_scripts=ROOT.parent/'hwpx-windows-finalize/scripts'
     need((native_scripts/'compose_native.py').is_file(), 'paired native composition helper required')
     sys.path.insert(0,str(native_scripts))
@@ -220,6 +302,8 @@ def assemble(template, outline, output, pdf, run_dir, context, catalog=None, tim
             plan=build_plan(load_template(catalog or ROOT/'assets/document-templates/assembly',template),outline,Path(folder)/'tables',notes)
         return dict(status='CHECKED',steps=len(plan['steps']),substitutions=[n for n in notes if n['role']!='block'],
                     blocks=[n for n in notes if n['role']=='block'])
+    blocked=sandbox_block()
+    if blocked:return blocked
     from run_native_job import run
     from wrap_alignment import measure
     from page_layout import measure as page_layout
@@ -279,44 +363,7 @@ def assemble(template, outline, output, pdf, run_dir, context, catalog=None, tim
             result['receiptPages']=receipt_pages
     return result
 
-def register(source, template_id, out, start=None, selection=None):
-    """Register a user's plan as an assembly template (propose, build, self reproduction, other lengths) and report
-    only what the person decides on: the preview, what an outline can use, and source wording left in blocks."""
-    import subprocess
-    if selection is not None:
-        need(not start,'--selection과 --start는 함께 사용할 수 없습니다.')
-        from selected_assembly import register as register_selection
-        return register_selection(source,template_id,out,read(selection))
-    need(re.fullmatch(r'[a-z0-9][a-z0-9-]{1,40}',template_id),'--id: 소문자·숫자·- 2~41자')
-    work=Path(out).resolve()
-    need(not work.exists(),f'already exists: {work}')
-    done=subprocess.run([sys.executable,'-X','utf8',str(Path(__file__).with_name('register_assembly_template.py')),str(Path(source).resolve(strict=True)),str(work),'--id',template_id,*(['--start',start] if start else [])],
-                        capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    need((work/'report.json').is_file(),'registration stopped: '+(done.stderr.strip().splitlines() or ['no report'])[-1])
-    report=read(work/'report.json')
-    if report.get('status')=='FAIL_BUILD':
-        return dict(status='FAIL_BUILD',part=report.get('part'),reason=report.get('error'),work=str(work))
-    native_scripts=ROOT.parent/'hwpx-windows-finalize/scripts'
-    sys.path.insert(0,str(native_scripts))
-    from native_assembly import load_template, describe
-    catalog=Path(report['catalog'])
-    blocks=[b for b in report.get('toReview',{}).get('blocks',[]) if b['texts']]
-    info=describe(load_template(catalog,template_id))
-    check1=report.get('check1',{})
-    problems=list(check1.get('problems',[]))
-    if not check1.get('ok') and not problems:
-        problems.append(check1.get('error') or check1.get('status') or '원본 재현 미확인')
-    return dict(status='REVIEW', nativeChecks=report['status'], approval='PENDING', template=template_id,catalog=str(catalog),
-                use=f'assemble --template {template_id} --catalog "{catalog}"',
-                **{key:str(work/name) for key,name in (('preview','repro.pdf'),('sourcePdf','source.pdf')) if (work/name).is_file()},
-                canUse=dict(roles=list(info['roles'].values()),tables=[dict(part=t['part'],role=t['role'],columns=t.get('columns') or t['header'],repeat=t['repeat']) for t in info['tables']],
-                            cover=info['cover']['fields']),
-                problems=problems+[f'{name}: {v.get("error") or v.get("status")}' for name,v in report.get('check2',{}).items() if not v.get('ok')],
-                # parts kept as the source has them: an outline names them only to reuse that wording (a fixed notice)
-                sourceWording=dict(blocks=len(blocks),examples=[b['texts'][0] for b in blocks[:5]]),
-                report=str(work/'report.json'))
-
-def preview(pdf, output):
+def preview(pdf, output, source=None, original=None):
     native_scripts=ROOT.parent/'hwpx-windows-finalize/scripts'
     need((native_scripts/'hancom_completion_gate.py').is_file(),'paired native preview helper required')
     sys.path.insert(0,str(native_scripts))
@@ -325,13 +372,16 @@ def preview(pdf, output):
     from page_layout import measure as page_layout
     result=preview_pdf(pdf,output)
     result['wrapAlignment']=measure(pdf)
-    result['pageLayout']=page_layout(pdf)
+    result['pageLayout']=page_layout(pdf,source,original)
     return result
 
 def layout_check(source, pdf=None):
     """Common layout rules: structure from the HWPX, wrapped-line positions from its Hangul PDF."""
     from layout_rules import check
     result=dict(check(source),source=str(Path(source).resolve()),sourceSha256=sha(source))
+    import carried_layout
+    result['carried']=carried_layout.messages(carried_layout.check(source))
+    if result['carried']:result['status']='WARN'
     if pdf:
         native_scripts=ROOT.parent/'hwpx-windows-finalize/scripts'
         sys.path.insert(0,str(native_scripts))
@@ -359,16 +409,10 @@ def main():
     sub.add_parser('doctor');s=sub.add_parser('schema');s.add_argument('operation',choices=['table'])
     s=sub.add_parser('tool');s.add_argument('script');s.add_argument('arguments',nargs=argparse.REMAINDER)
     s=sub.add_parser('compose');s.add_argument('--request',required=True);s.add_argument('--output',required=True);s.add_argument('--pdf',required=True);s.add_argument('--run',required=True);s.add_argument('--context',choices=['ordinary-shell','host-approved'],required=True);s.add_argument('--timeout',type=int,default=120)
-    s=sub.add_parser('register');s.add_argument('source');s.add_argument('--id',required=True);s.add_argument('--work',required=True);s.add_argument('--start');s.add_argument('--selection')
-    s=sub.add_parser('section-build');s.add_argument('source');s.add_argument('--model',required=True);s.add_argument('--outline');s.add_argument('--output');s.add_argument('--describe',action='store_true')
-    s=sub.add_parser('section-toc');s.add_argument('--model',required=True);s.add_argument('--outline',required=True);s.add_argument('--saved',required=True);s.add_argument('--pdf',required=True);s.add_argument('--output-outline')
-    s=sub.add_parser('section-sums');s.add_argument('--baseline',required=True);s.add_argument('--edited',required=True)
-    s.add_argument('--output');s.add_argument('--reopened');s.add_argument('--before-pdf');s.add_argument('--pdf')
-    s=sub.add_parser('section-pictures');s.add_argument('--expected',required=True);s.add_argument('--saved',required=True)
-    s.add_argument('--require-individual',action='store_true')
     s=sub.add_parser('assemble');s.add_argument('--template',required=True);s.add_argument('--describe',action='store_true');s.add_argument('--check',action='store_true');s.add_argument('--outline');s.add_argument('--output');s.add_argument('--pdf');s.add_argument('--run');s.add_argument('--context',choices=['ordinary-shell','host-approved']);s.add_argument('--catalog');s.add_argument('--timeout',type=int,default=240)
     s=sub.add_parser('fill');s.add_argument('--template');s.add_argument('--values');s.add_argument('--content');s.add_argument('--output');s.add_argument('--styles');s.add_argument('--catalog',default=str(ROOT/'assets/document-templates/full-plans.json'));s.add_argument('--dry-run',action='store_true')
     s=sub.add_parser('preview');s.add_argument('pdf');s.add_argument('--output',required=True)
+    s=sub.add_parser('pdf');s.add_argument('source');s.add_argument('--source',dest='original');s.add_argument('output');s.add_argument('--timeout',type=int,default=120)
     s=sub.add_parser('layout-check');s.add_argument('source');s.add_argument('--pdf')
     s=sub.add_parser('replace');s.add_argument('source');s.add_argument('output');s.add_argument('--find',required=True);s.add_argument('--replace',required=True)
     s=sub.add_parser('source');s.add_argument('source');s.add_argument('--cache',required=True)
@@ -379,7 +423,9 @@ def main():
     s=sub.add_parser('text-plan');s.add_argument('--inspection',required=True);s.add_argument('--changes',required=True);s.add_argument('--output',required=True)
     s=sub.add_parser('text');s.add_argument('source');s.add_argument('output');s.add_argument('--plan',required=True);s.add_argument('--layout');s.add_argument('--dry-run',action='store_true')
     s=sub.add_parser('layout');s.add_argument('source');s.add_argument('output');s.add_argument('--request',required=True);s.add_argument('--dry-run',action='store_true')
-    s=sub.add_parser('swap');s.add_argument('source');s.add_argument('output',nargs='?');s.add_argument('--pairs');s.add_argument('--list',action='store_true')
+    s=sub.add_parser('compare');s.add_argument('source');s.add_argument('result')
+    s=sub.add_parser('swap');s.add_argument('--form',action='store_true');s.add_argument('source');s.add_argument('output',nargs='?');s.add_argument('--pairs');s.add_argument('--list',action='store_true')
+    s=sub.add_parser('cell');s.add_argument('source');s.add_argument('output');s.add_argument('--row',required=True);s.add_argument('--column',required=True);s.add_argument('--value',required=True);s.add_argument('--table',type=int)
     for cmd in ['table']:
         s=sub.add_parser(cmd)
         if cmd=='table':s.add_argument('source')
@@ -389,22 +435,7 @@ def main():
     a=p.parse_args()
     try:
         if a.command=='tool':return run_tool(a.script,a.arguments)
-        elif a.command=='section-pictures':
-            from section_picture_check import check
-            result=check(a.expected,a.saved,a.require_individual)
-        elif a.command=='section-sums':
-            from section_sums_finish import finish
-            result=finish(a.baseline,a.edited,a.output,a.reopened,a.before_pdf,a.pdf)
-        elif a.command=='section-toc':
-            from section_toc import check
-            result=check(read(a.model),read(a.outline),a.saved,a.pdf,a.output_outline,Path(a.outline).resolve().parent)
-        elif a.command=='section-build':
-            from section_assembly import build
-            need((a.describe and not a.outline and not a.output) or (not a.describe and a.outline and a.output),
-                 'section-build에는 --describe 또는 --outline과 --output이 필요합니다.')
-            result=build(a.source,read(a.model),read(a.outline) if a.outline else None,a.output,
-                         Path(a.outline).resolve().parent if a.outline else '.')
-        if a.command=='doctor':result=doctor()
+        elif a.command=='doctor':result=doctor()
         elif a.command=='compose':result=compose(read(a.request),a.output,a.pdf,a.run,a.context,a.timeout)
         elif a.command=='assemble':
             if a.describe:result=assemble(a.template,None,None,None,None,None,a.catalog)
@@ -414,9 +445,9 @@ def main():
             else:
                 need(all([a.outline,a.output,a.pdf,a.run,a.context]),'assemble needs --outline --output --pdf --run --context (or --describe)')
                 result=assemble(a.template,read(a.outline),a.output,a.pdf,a.run,a.context,a.catalog,a.timeout)
-        elif a.command=='register':result=register(a.source,a.id,a.work,a.start,a.selection)
         elif a.command=='schema':result=schema(a.operation)
         elif a.command=='preview':result=preview(a.pdf,a.output)
+        elif a.command=='pdf':result=to_pdf(a.source,a.output,a.timeout,a.original)
         elif a.command=='layout-check':result=layout_check(a.source,a.pdf)
         elif a.command=='fill':
             from fill_template import describe,fill
@@ -450,6 +481,15 @@ def main():
         elif a.command=='batch':result=batch(read(a.request),a.dry_run,read(a.layout) if a.layout else None)
         elif a.command=='inspect':result=inspect_text(a.source,read(a.queries),a.output)
         elif a.command=='inspect-body':result=inspect_body(a.source,a.output,a.find)
+        elif a.command=='cell':
+            activate()
+            import cell_edit
+            result=cell_edit.cell(a.source,a.output,a.row,a.column,a.value,a.table)
+        elif a.command=='compare':
+            from format_check import compare
+            result=compare(a.source,a.result)
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            return 0 if result['status']=='FORMAT_KEPT' else 3
         elif a.command=='swap':
             activate()
             import source_swap
@@ -458,7 +498,7 @@ def main():
                 result=source_swap.listing(a.source)
             else:
                 need(bool(a.output and a.pairs),'swap needs source output --pairs pairs.json (or --list)')
-                result=source_swap.swap(a.source,a.output,read(a.pairs),batch)
+                result=source_swap.swap(a.source,a.output,read(a.pairs),form=a.form)
         elif a.command=='text-plan':result=text_plan(read(a.inspection),read(a.changes),a.output)
         elif a.command=='text':result=text(a.source,a.output,read(a.plan),a.dry_run,read(a.layout) if a.layout else None)
         elif a.command=='layout':
@@ -471,17 +511,15 @@ def main():
             from prepare_source import check_source
             result=check_source(a.source,a.analysis)
         if a.command!='schema':
-            result.setdefault('native',result.get('status') if a.command in ('compose','assemble','register') and result.get('status') not in ('DESCRIBED','CHECKED') else 'NOT_CHECKED');result.setdefault('entryScript',str(Path(__file__).resolve()));result.setdefault('entrySha256',sha(__file__))
+            result.setdefault('native',result.get('status') if a.command in ('compose','assemble','pdf') and result.get('status') not in ('DESCRIBED','CHECKED') else 'NOT_CHECKED');result.setdefault('entryScript',str(Path(__file__).resolve()));result.setdefault('entrySha256',sha(__file__))
         displayed=result
-        if a.command in ('text','batch','layout','table','replace','fill') and not a.full_output and (a.command!='fill' or a.values or (a.content and result.get('ok') is not None)):
+        if a.command in ('text','batch','layout','table','fill') and not a.full_output and (a.command!='fill' or a.values or (a.content and result.get('ok') is not None)):
             from inspection_summary import saved_edit_summary
             output=getattr(a,'output',None) or result.get('output',{}).get('filename')
             displayed=saved_edit_summary(result,output)
             if 'contentSelection' in result:displayed['contentSelection']=result['contentSelection']
         print(json.dumps(displayed,ensure_ascii=False,indent=2))
-        if a.command in ('section-toc','section-sums'):return 0 if result['status']=='VERIFIED' else 3
-        if a.command=='section-pictures':return 0 if result['status'] in ('VERIFIED','VERIFIED_GROUP_DESCRIPTION') else 3
-        return (0 if result.get('status') in ('PASS_NATIVE','DESCRIBED','CHECKED') else 3) if a.command in ('compose','assemble') else (2 if result.get('status') in ('STALE','BLOCKED') else 0)
+        return (0 if result.get('status') in ('PASS_NATIVE','DESCRIBED','CHECKED') else 3) if a.command in ('compose','assemble','pdf') or result.get('status')=='BLOCKED_SANDBOX_ACCOUNT' else (2 if result.get('status') in ('STALE','BLOCKED') else 0)
     except Exception as ex:
         print(json.dumps(dict(status='BLOCKED',reason=str(ex),errorType=type(ex).__name__,native='NOT_CHECKED',nextStep='reason에 해당하는 입력·지원 범위를 references/simple-entry.md에서 확인하세요. 보존·revision 실패는 중단하고 같은 요청을 자동 재시도하지 마세요.'),ensure_ascii=False));return 2
 if __name__=='__main__':raise SystemExit(main())

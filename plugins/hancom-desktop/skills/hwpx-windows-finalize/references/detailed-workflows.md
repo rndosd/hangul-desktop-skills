@@ -128,7 +128,6 @@ powershell.exe -NoProfile -File scripts/Invoke-HancomCell.ps1 -Operation SetAlig
 이 명령의 `PASS_COM`은 COM 단계만 통과한 것이다. 영수증의
 `structuralPreservation=NOT_CHECKED`, `nonTargetPreservation=NOT_CHECKED`,
 `visual=NOT_REVIEWED`를 별도 보존/렌더 검사 없이 성공으로 바꾸지 않는다.
-`test_hancom_cell_preservation.py`는 E02 고정 합성 사례 전용 회귀검사이며 일반 문서 검사기가 아니다.
 근거: 한컴13.0.0.653 E01/E02, 공식 ParagraphShape/ParaShape.AlignType 및
 [데스크톱 자동화 문서](https://developer.hancom.com/hwpautomation),
 [공식 포럼의 ID 선택](https://forum.developer.hancom.com/t/topic/2114).
@@ -161,7 +160,7 @@ PDF는 같지만 저장 후 미사용 서식 정의가 사라진 실제 사례�
 다중 run 문구 매핑의 저장 검수는 문단 전체 문자열과 각 run 서식을 함께 대조하고 PDF의 실제 문구 횟수도 확인한다. 같은 문구가 반복된 원인이 저장 전 지도에 있으면 작성 경로를 고친다.
 
 
-기존 표의 종료 항목 삭제·신규 항목 추가 등 내용에 따른 변경은 형제 hwpx의 references/semantic-table-binding.md를 읽는다. 정확한 전체 셀 키와 새 소스 해시로 작업마다 대상을 다시 찾고 실제 저장본 재편집·긴 내용과 모든 지면을 검수한다.
+기존 표의 항목을 추가하거나 지울 때는 [원본 바로 고치기](../../hwpx/references/source-template-reuse.md)를 따른다. 저장한 문서에서 긴 내용이 잘리지 않는지 모든 쪽을 확인한다.
 
 
 일반 native controller의 Quit 후 종료 확인은 [소유 프로세스 종료 확인](owned-exit-check.md)을 따른다. 종료 관찰과 live 소유권 일치를 구분하며 불일치/확인 불가를 임의로 허용하지 않는다.

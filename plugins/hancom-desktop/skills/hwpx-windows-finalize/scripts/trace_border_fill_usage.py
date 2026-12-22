@@ -9,6 +9,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 import hancom_completion_gate as g
+from diagnose_binary_references import binary_lookup
 
 
 def local(tag):
@@ -26,23 +27,16 @@ def inventory(path):
                 identity = node.get('id')
                 g.require(identity is not None and identity not in definitions[kind], 'duplicate_or_missing_style_identity')
                 definitions[kind][identity] = node
-        # Resolve binary references through the already validated manifest map.
-        binary_lookup = {}
-        def bind(node, location):
-            for key in node.attrib:
-                if local(key) == 'binaryItemIDRef':
-                    binary_lookup[id(node), key] = package['binaryReferences'][location+'/'+key]
-            for i, child in enumerate(node):
-                bind(child, location+'/'+str(i))
-        bind(header, 'Contents/header.xml')
+
+        lookup = binary_lookup(package, 'Contents/header.xml', header)
 
         def canonical(node, root=False):
             attrs = {}
             for key, value in node.attrib.items():
                 if root and key == 'id':
                     continue
-                if local(key) == 'binaryItemIDRef':
-                    value = binary_lookup[id(node), key]
+                if (node, key) in lookup:
+                    value = lookup[node, key]
                 attrs[key] = value
             return [node.tag, attrs, node.text.strip() if node.text and node.text.strip() else None,
                     [canonical(child) for child in node]]
@@ -51,7 +45,7 @@ def inventory(path):
             g.require(identity in definitions['borderFill'], 'unresolved_border_fill')
             node = definitions['borderFill'][identity]
             return {'definitionSha256': g.json_digest(canonical(node, True)),
-                    'payloads': [binary_lookup[id(n), k] for n in node.iter() for k in n.attrib if local(k) == 'binaryItemIDRef']}
+                    'payloads': [lookup[n, k] for n in node.iter() for k in n.attrib if (n, k) in lookup]}
 
         def resolve(attribute, identity):
             if attribute == 'borderFillIDRef':

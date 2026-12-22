@@ -4,7 +4,13 @@ from pathlib import Path
 from unittest.mock import patch
 from lxml import etree as E
 import auto_margin_fit as f
-from test_page_flow import fixture
+
+def fixture():
+ b=dict(request='운영 검토 초안 작성',purpose='운영 방식 검토',audience='담당자',kind='합성 시험',allow_draft=True,facts={},unknowns=[],requirements=[dict(id='main',description='운영 검토',must_include=['운영'])])
+ blocks=[dict(id='h',type='heading',level=1,text='운영 방향'),dict(id='p',type='paragraph',text='운영 절차를 검토한다.'),dict(id='t',type='table',caption='역할 확인',columns=[dict(key='a',label='역할'),dict(key='b',label='내용')],rows=[dict(a='담당',b='안내를 확인한다.')],reason='같은 속성 비교'),dict(id='tail',type='paragraph',text='필요한 내용을 확인한 뒤 보완한다.')]
+ d=dict(schema='hwpx.new_document.v1',plan=dict(schemaVersion='hwpx.document_plan.v1',title='운영 검토 시험',blocks=blocks),coverage={'main':['h','p','t','tail']},claims=[],review={},format={'table_layout':dict(cell_margins_mm=dict(left=1.5,right=1.5,top=1,bottom=1),vertical_align='TOP',line_wrap='BREAK',page_break='TABLE',repeat_header=True,treat_as_char=False)})
+ return b,f.author.prepare_design(b,d)
+
 FINALIZE=Path(os.environ.get('CODEX_HOME',str(Path.home()/'.codex')))/'skills/hwpx-windows-finalize/scripts'
 
 class MarginFitChecks(unittest.TestCase):

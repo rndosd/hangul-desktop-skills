@@ -7,6 +7,7 @@ COM creation/RegisterModule. No retry or automatic elevation/fallback.
 import argparse,json,os,subprocess,sys,hashlib
 from pathlib import Path
 from classify_hancom_failure import classify
+from native_account import reason, sandbox_block
 S=Path(__file__).resolve().parent
 # A console window flashing up for each PowerShell step takes the screen focus from the person at the computer.
 NO_WINDOW=getattr(subprocess,'CREATE_NO_WINDOW',0)
@@ -71,6 +72,8 @@ def clear_stale_progress(pdf_path):
  progress.rename(kept);return str(kept)
 def run(source,mode,output,pdf,run_dir,context,timeout=120,preflight_only=False,*,composition=None):
  require(context in ['ordinary-shell','host-approved'],'explicit host/user execution context required')
+ blocked=sandbox_block()
+ if blocked:return blocked  # before any folder or file, so the same command works once approved
  long_read=mode=='OpenOnly' and bool(pdf) and not output and not preflight_only and composition is None
  require(mode in ['OpenOnly','SaveAs'] and type(timeout) is int and 10<=timeout<=(900 if long_read else 300),
          'invalid native mode/timeout: 301..900 seconds requires OpenOnly PDF without edits')
@@ -99,6 +102,8 @@ def run(source,mode,output,pdf,run_dir,context,timeout=120,preflight_only=False,
  write(r/'preflight-command.json',dict(argv=argv,exitCode=p.returncode,stdout=p.stdout,stderr=p.stderr))
  if p.returncode!=0:
   result=dict(status='BLOCKED_PREFLIGHT',comCreated='NOT_CALLED',securityModuleRegistered='NOT_CALLED',context=read(r/'context.json') if (r/'context.json').exists() else None)
+  plain=reason((result['context'] or {}).get('error'))
+  if plain:result['reason']=plain
  elif preflight_only:result=dict(status='PASS_PREFLIGHT_NATIVE_NOT_CALLED',comCreated='NOT_CALLED',securityModuleRegistered='NOT_CALLED')
  else:
   argv=[str(ps),'-NoProfile','-File',str(S/'verify_hwpx_with_hancom.ps1'),'-CandidatePath',str(source),'-Mode',mode,'-RunDirectory',str(r/'native'),'-TimeoutSeconds',str(timeout)]

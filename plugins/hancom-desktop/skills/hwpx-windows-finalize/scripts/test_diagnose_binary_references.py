@@ -27,27 +27,32 @@ class AssetDiagnosisTest(unittest.TestCase):
                 self.assertEqual(result['summary'], {expected: 1})
                 self.assertEqual(result['status'], 'diagnostic_only')
             make(b, prefix='<run/>')
+            self.assertTrue(g.compare(a, b)['invariants']['binaryReferences'])
+            make(b, asset='B')
             self.assertFalse(g.compare(a, b)['invariants']['binaryReferences'])
+
+    def make_package(self, path, content):
+        with ZipFile(path, 'w') as z:
+            z.writestr('Contents/content.hpf', '<package><manifest><item id="s" href="Contents/section0.xml"/>'
+                       '<item id="asset" href="BinData/image.bin"/></manifest><spine><itemref idref="s"/></spine></package>')
+            z.writestr('Contents/section0.xml', '<section>'+content+'</section>')
+            z.writestr('BinData/image.bin', b'image')
 
     def test_unknown_owner_is_not_promoted(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/'a.hwpx'
-            with ZipFile(p, 'w') as z:
-                z.writestr('Contents/content.hpf', '<package><manifest><item id="s" href="Contents/section0.xml"/></manifest><spine><itemref idref="s"/></spine></package>')
-                z.writestr('Contents/section0.xml', '<section binaryItemIDRef=""/>')
+            self.make_package(p, '<img binaryItemIDRef=""/>')
+            self.assertEqual(d.diagnose(p, p)['summary'], {})
+            self.make_package(p, '<img binaryItemIDRef="asset"/>')
             self.assertEqual(d.diagnose(p, p)['summary'], {'unresolved_owner_or_reference_count': 1})
 
     def test_multiple_references_and_missing_owner_stay_unresolved(self):
         with tempfile.TemporaryDirectory() as tmp:
             a, b = Path(tmp)/'a.hwpx', Path(tmp)/'b.hwpx'
-            def make(path, content):
-                with ZipFile(path, 'w') as z:
-                    z.writestr('Contents/content.hpf', '<package><manifest><item id="s" href="Contents/section0.xml"/></manifest><spine><itemref idref="s"/></spine></package>')
-                    z.writestr('Contents/section0.xml', '<section>'+content+'</section>')
-            make(a, '<pic><img binaryItemIDRef=""/><img binaryItemIDRef=""/></pic>')
-            make(b, '<pic><img binaryItemIDRef=""/><img binaryItemIDRef=""/></pic>')
+            for path in (a, b):
+                self.make_package(path, '<pic><img binaryItemIDRef="asset"/><img binaryItemIDRef="asset"/></pic>')
             self.assertEqual(d.diagnose(a, b)['summary'], {'unresolved_owner_or_reference_count': 1})
-            make(b, '')
+            self.make_package(b, '')
             self.assertEqual(d.diagnose(a, b)['summary'], {'unresolved_owner_or_reference_count': 1})
 
 

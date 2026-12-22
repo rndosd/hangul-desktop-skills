@@ -1,8 +1,7 @@
 # Government Report Visual Review Checklist
 
-Use this checklist after `examples/09_visual_review_loop.md` has produced
-per-file visual-review evidence. The 09 loop remains the single-file evidence
-contract; this checklist only names government-report layout facts to observe
+Use this checklist after per-file visual-review evidence exists. [`evidence-contract.md`](evidence-contract.md)
+remains the single-file evidence contract; this checklist only names government-report layout facts to observe
 when the opened document can be inspected in Hancom Office HWP or another real
 HWPX viewer.
 
@@ -59,9 +58,9 @@ Each evidence JSON should include:
 - reviewer note naming any recovery dialog, visible defect, or observation
   blocker
 
-## Relationship To The 09 Loop
+## Relationship To The Evidence Contract
 
-`examples/09_visual_review_loop.md` defines how one HWPX file becomes
+[`evidence-contract.md`](evidence-contract.md) defines how one HWPX file becomes
 visual-review evidence. Scaled government-report review should reuse that v1
 evidence schema and add only orchestration:
 

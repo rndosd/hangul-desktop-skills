@@ -80,5 +80,3 @@ stdout 영수증의 PASS_STRUCTURE는 후보의 제한 보존 검사이며 nativ
 그 저장본을 다시 해제했다. 병합 해제 PDF 전체는 원래 표의 PDF와 픽셀이 일치했다.
 센터→왼쪽 복원, 가운데 정렬, 오른쪽 정렬도 각 3쪽 SaveAs·재열기·native PDF·gate complete다.
 쪽 번호·머리말·꼬리말·표 앞뒤 문장을 보존했다. 임의 복잡한 표에 대한 검증으로 확대하지 않는다.
-
-가드와 회귀시험은 `scripts/test_frequent_editing.py`, 고정 합성 fixture는 assets에 포함한다.
