@@ -1,6 +1,7 @@
 """Run each HWPX test script in an isolated Python process."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import os
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -21,7 +22,11 @@ def run(test):
         cmd.append(test)
         if test.name == 'test_audit_hwpx_linebreaks.py':
             cmd.extend(['--work-dir', Path(temp) / 'audit'])
-        return subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        # An empty home keeps an installed copy of the skill from standing in for this one.
+        home = Path(temp) / 'home'
+        home.mkdir()
+        env = dict(os.environ, USERPROFILE=str(home), HOME=str(home), CODEX_HOME=str(home / '.codex'))
+        return subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               encoding='utf-8', errors='replace')
 
 

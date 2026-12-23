@@ -1,6 +1,5 @@
 import copy
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -17,10 +16,7 @@ import safe_edit as edit
 import safe_format as formatting
 import safe_word_wrap as wrapping
 
-SKILL = Path.home()/'.codex/skills/hwpx'
-spec = importlib.util.spec_from_file_location('baseline_safe_edit', SKILL/'scripts/safe_edit.py')
-baseline = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(baseline)
+SKILL = Path(__file__).resolve().parents[1]
 
 
 def members(path):
@@ -68,8 +64,8 @@ class BatchSelectionTests(unittest.TestCase):
         plans[0]['edits'].extend(plans[1]['edits'])
         return plans[0]
 
-    def test_matches_installed_single_inspections_exactly(self):
-        expected = [baseline.inspect_targets(self.source, **q) for q in self.queries]
+    def test_matches_single_inspections_exactly(self):
+        expected = [edit.inspect_targets(self.source, **q) for q in self.queries]
         actual = edit.inspect_many(self.source, self.queries)
         self.assertEqual(actual, expected)
         self.assertEqual([t['start'] for t in actual[2]['targets']], [0, 2])
@@ -117,21 +113,28 @@ class BatchSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source changed during inspection'):
                 edit.inspect_many(self.source, self.queries)
 
-    def test_compile_parses_once_and_matches_baseline_updates(self):
+    def test_compile_parses_once(self):
         plan = self.plan()
-        expected = baseline.compile_edits(self.source, plan, self.sha)
         with patch.object(edit, 'sections', wraps=edit.sections) as parsed:
-            actual = edit.compile_edits(self.source, plan, self.sha)
+            edit.compile_edits(self.source, plan, self.sha)
         self.assertEqual(parsed.call_count, 1)
-        self.assertEqual(actual, expected)
 
-    def test_apply_has_identical_zip_members_and_run_diff(self):
-        plan = self.plan()
-        old_output = self.root/'baseline.hwpx'
-        old = baseline.apply_plan(self.source, old_output, plan)
-        new = edit.apply_plan(self.source, self.output, plan)
-        self.assertEqual(new['run_diff'], old['run_diff'])
-        self.assertEqual(members(self.output), members(old_output))
+    def test_apply_changes_only_the_selected_runs(self):
+        report = edit.apply_plan(self.source, self.output, self.plan())
+        self.assertEqual([(d['paragraph_path'], d['run_path'], d['before'], d['after']) for d in report['run_diff']],
+                         [((1,), (1, 0), 'ABA ALPHA', 'ABA LONGER'), ((2,), (0, 0), 'ALPHA BETA', 'ALPHA B')])
+        before, after = members(self.source), members(self.output)
+        self.assertEqual(list(after), list(before))
+        self.assertEqual([k for k in before if before[k] != after[k]], ['Contents/section0.xml'])
+
+        def runs(path):
+            return [(r.get('charPrIDRef'), ''.join(r.itertext())) for _, root in edit.sections(path)
+                    for r in root.iter() if edit.local(r) == 'run']
+        expected = runs(self.source)
+        for old, new in (('ABA ALPHA', 'ABA LONGER'), ('ALPHA BETA', 'ALPHA B')):
+            i = next(i for i, (_, text) in enumerate(expected) if text == old)
+            expected[i] = (expected[i][0], new)
+        self.assertEqual(runs(self.output), expected)
         self.assertEqual(self.source.read_bytes(), self.original)
 
     def test_stale_duplicate_overlap_and_late_bad_target_never_publish(self):

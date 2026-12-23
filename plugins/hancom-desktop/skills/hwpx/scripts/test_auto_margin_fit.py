@@ -11,7 +11,7 @@ def fixture():
  d=dict(schema='hwpx.new_document.v1',plan=dict(schemaVersion='hwpx.document_plan.v1',title='운영 검토 시험',blocks=blocks),coverage={'main':['h','p','t','tail']},claims=[],review={},format={'table_layout':dict(cell_margins_mm=dict(left=1.5,right=1.5,top=1,bottom=1),vertical_align='TOP',line_wrap='BREAK',page_break='TABLE',repeat_header=True,treat_as_char=False)})
  return b,f.author.prepare_design(b,d)
 
-FINALIZE=Path(os.environ.get('CODEX_HOME',str(Path.home()/'.codex')))/'skills/hwpx-windows-finalize/scripts'
+FINALIZE=Path(__file__).resolve().parents[2]/'hwpx-windows-finalize/scripts'
 
 class MarginFitChecks(unittest.TestCase):
  def setUp(self):
