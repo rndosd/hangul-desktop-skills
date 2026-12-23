@@ -143,6 +143,17 @@ class ShortTailTest(unittest.TestCase):
     def test_full_wrapped_line_is_not_a_tail(self):
         self.assertEqual(self.tails('◦', '영하는 절차를 정한다'), [])
 
+    def test_running_header_and_footer_do_not_hide_a_sparse_last_page(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / 'doc.pdf'
+        doc = pymupdf.open()
+        for body in (20, 2):
+            page = doc.new_page()
+            for y, text in [(40, 'running header'), (800, 'running footer left'), (810, 'running footer right')] + [(90 + 30 * i, f'body line {i} of {body}') for i in range(body)]:
+                page.insert_text((60, y), text, fontsize=12)
+        doc.save(path)
+        self.assertIn('LAST_PAGE_SPARSE', [f['code'] for f in page_layout.measure(path)['findings']])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

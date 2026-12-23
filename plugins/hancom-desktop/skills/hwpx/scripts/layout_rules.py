@@ -204,7 +204,8 @@ def check(path):
                 kept.append(dict(finding, count=sum(f['symbol'] == finding['symbol'] for f in r2)))
         findings = [f for f in findings if f['rule'] != 'R2'] + kept
     checked = sum(len(items) for items in roles.values())
-    return {'schema': 'hangul.layout-rules.v1', 'status': 'WARN' if findings else 'PASS', 'checkedParagraphs': checked,
+    note = {} if checked else {'note': '이 검사가 보는 목록·번호 문단이 없어 배치를 확인하지 못했습니다. 통과가 아니니 한글 PDF의 모든 쪽을 직접 보세요.'}
+    return {'schema': 'hangul.layout-rules.v1', 'status': 'WARN' if findings else 'PASS' if checked else 'NOT_CHECKED', 'checkedParagraphs': checked, **note,
             'scope': 'body paragraphs outside tables; R1/R4 need wrap_alignment on the Hangul PDF',
             'warnings': [f"[{f['rule']}] {f['message']} 예: {f.get('example') or f['variants'][0]['example']}" for f in findings],
             'findings': findings}

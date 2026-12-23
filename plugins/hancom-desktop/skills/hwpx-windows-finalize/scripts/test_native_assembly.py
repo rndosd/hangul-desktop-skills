@@ -15,6 +15,23 @@ from native_composition import inputs, validate
 CATALOG = Path(__file__).resolve().parents[2] / 'hwpx/assets/document-templates/assembly'
 
 
+def load_part(path):
+    from lxml import etree
+    with zipfile.ZipFile(path) as package:
+        return etree.fromstring(package.read('Contents/section0.xml')), etree.fromstring(package.read('Contents/header.xml'))
+
+
+def write_part(raw, target, section, header):
+    from lxml import etree
+    target.parent.mkdir(exist_ok=True)
+    replacements = {'Contents/section0.xml': section, 'Contents/header.xml': header}
+    with zipfile.ZipFile(raw) as package, zipfile.ZipFile(target, 'w') as output:
+        for info in package.infolist():
+            root = replacements.get(info.filename)
+            data = package.read(info) if root is None else etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
+            output.writestr(info, data)
+
+
 def outline(*nodes):
     return {'schema': a.OUTLINE_SCHEMA, 'template': 'plan-official',
             'cover': {'title': '가상 시행계획', 'date': '2027. 3. 15.'}, 'nodes': list(nodes)}
@@ -85,33 +102,22 @@ class AssemblyTest(unittest.TestCase):
         from lxml import etree
         sys.path.insert(0, str(CATALOG.parents[2] / 'scripts'))
         self.addCleanup(sys.path.pop, 0)
-        import build_assembly_template as builder
-        import propose_assembly_map as proposer
 
         manifest = copy.deepcopy(self.manifest)
         part = next(p for p in manifest['parts'].values() if p['kind'] == 'table' and p['table']['repeat'])
         part_name = next(name for name, entry in manifest['parts'].items() if entry is part)
         folder = next(self.tables)
         folder.mkdir()
-        section, header = builder.load(part['path'])
+        section, header = load_part(part['path'])
         table = next(section.iter(a.HP + 'tbl'))
         box = etree.SubElement(table, a.HP + 'caption', side='TOP', gap='850')
         sub = etree.SubElement(box, a.HP + 'subList')
         para = etree.SubElement(sub, a.HP + 'p', paraPrIDRef='0')
         for text in ('원본 ', '기관 제목'):
             etree.SubElement(etree.SubElement(para, a.HP + 'run', charPrIDRef='0'), a.HP + 't').text = text
-        node = proposer.table_node(0, table.getparent().getparent(),
-                                   {'shape': proposer.table_shape(table), 'inline': True}, {}, {})
-        self.assertEqual(node['caption'], '원본 기관 제목')
-        section_with_field = copy.deepcopy(section)
-        etree.SubElement(next(section_with_field.iter(a.HP + 'caption')).find('.//' + a.HP + 'run'), a.HP + 'ctrl')
-        with self.assertRaisesRegex(ValueError, 'unsupported control'):
-            builder.normalize_table(section_with_field, copy.deepcopy(header), part['table'])
-        part['table'] = builder.normalize_table(section, header, part['table'])
-        self.assertTrue(part['table']['caption'])
-        self.assertFalse(list(box.iter(a.HP + 't')))
+        part['table']['caption'] = True
         target = folder / 'prepared.hwpx'
-        builder.write_part(part['path'], target, section, header, '')
+        write_part(part['path'], target, section, header)
         part['path'] = str(target)
         part['sha256'] = a.sha(target)
         node = {'t': 'table', 'part': part_name, 'header': ['새 열'] * part['table']['headerCells'],
@@ -120,7 +126,7 @@ class AssemblyTest(unittest.TestCase):
             value = dict(node, caption=caption) if caption else node
             plan = a.build_plan(manifest, outline(CHAPTER, value), next(self.tables))
             step = next(s for s in plan['steps'] if 'tableRows' in s.get('expect', {}))
-            xml, _ = builder.load(plan['parts'][step['part']]['path'])
+            xml, _ = load_part(plan['parts'][step['part']]['path'])
             made = xml.find('.//' + a.HP + 'caption')
             if caption:
                 self.assertEqual((made.get('side'), made.get('gap')), ('TOP', '850'))
@@ -135,12 +141,10 @@ class AssemblyTest(unittest.TestCase):
         sys.path.insert(0, str(CATALOG.parents[2] / 'scripts'))
         self.addCleanup(sys.path.pop, 0)
         import assembly_grid as grid
-        import build_assembly_template as builder
-        import register_assembly_template as registration
 
         manifest = copy.deepcopy(self.manifest)
         variable = manifest['parts']['schedule']
-        section, header = builder.load(variable['path'])
+        section, header = load_part(variable['path'])
         table = next(section.iter(a.HP + 'tbl'))
         cells = table.findall(a.HP + 'tr')[1].findall(a.HP + 'tc')
         for i, cell in enumerate(cells):
@@ -156,14 +160,13 @@ class AssemblyTest(unittest.TestCase):
         variable['table']['caption'] = True
         folder = next(self.tables)
         raw = folder / 'raw.hwpx'
-        builder.write_part(variable['path'], raw, section, header, '')
         slots = [getattr(el, key) for el, key in grid.slots(table)]
-        spec = dict(kind='sourceGrid', variablePart='schedule', keepFaces=True, slotCount=len(slots),
-                    slotHash=grid.fingerprint(slots))
-        registered = dict(builder.prepare('grid-1', spec, raw, folder, 1000))['grid-1']
-        registered['path'] = str(folder / registered['file'])
-        manifest['parts']['grid-1'] = registered
-        masked, _ = builder.load(registered['path'])
+        masked = copy.deepcopy(section)
+        for i, (element, key) in enumerate(grid.slots(next(masked.iter(a.HP+'tbl'))), 1):
+            setattr(element, key, f'[{i}]')
+        write_part(variable['path'], raw, masked, header)
+        manifest['parts']['grid-1'] = dict(kind='sourceGrid', variablePart='schedule', path=str(raw),
+                                          sha256=a.sha(raw), slotCount=len(slots), originalSlotHash=grid.fingerprint(slots))
         self.assertNotIn('절차', ''.join(masked.itertext()))
         self.assertNotIn('캡션', ''.join(masked.itertext()))
         node = dict(t='table',part='schedule',rows=[['3. 15.', '지원 절차', '새 기관']],caption='새 캡션',
@@ -172,28 +175,22 @@ class AssemblyTest(unittest.TestCase):
         plan = a.build_plan(manifest, copy.deepcopy(value), next(self.tables))
         step = next(s for s in plan['steps'] if 'tableRows' in s.get('expect', {}))
         path = plan['parts'][step['part']]['path']
-        made, _ = builder.load(path)
+        made, _ = load_part(path)
         self.assertEqual(etree.tostring(next(made.iter(a.HP+'tbl'))), etree.tostring(table))
         self.assertEqual(a.check_output(path, {'steps':[step]})['missingTexts'], [])
         changed = copy.deepcopy(value)
         changed['nodes'][-1]['rows'][0][1] = '변경'
         with self.assertRaisesRegex(ValueError, '슬롯과'):
             a.build_plan(manifest, changed, next(self.tables))
-        variants = registration.variants(value, {'parts':{'schedule':variable}})
-        self.assertTrue(all('sourceGrid' not in o['nodes'][-1] for o in variants.values()))
-        self.assertEqual(len(variants['more']['nodes'][-1]['rows']), 3)
 
     def test_repeat_values_use_body_face_but_empty_cells_keep_the_spacer_face(self):
         from lxml import etree
-        sys.path.insert(0, str(CATALOG.parents[2] / 'scripts'))
-        self.addCleanup(sys.path.pop, 0)
-        import build_assembly_template as builder
 
         part = copy.deepcopy(self.manifest['parts']['schedule'])
-        section, header = builder.load(part['path'])
-        chars = header.find('.//' + builder.HH + 'charProperties')
+        section, header = load_part(part['path'])
+        chars = header.find('.//' + a.HH + 'charProperties')
         styles = {}
-        for height in (325, 625, 1175, 1425):
+        for height in (325, 625, 1175):
             style = copy.deepcopy(chars[0])
             style_id = str(max(int(el.get('id')) for el in chars) + 1)
             style.set('id', style_id)
@@ -207,29 +204,16 @@ class AssemblyTest(unittest.TestCase):
             sub = cell.find(a.HP+'subList')
             para = sub.find(a.HP+'p')
             first = para.find(a.HP+'run')
-            first.set('charPrIDRef', styles[625 if i==0 else 325])
-            if i < 2:
-                content = copy.deepcopy(para)
-                sub.append(content)
-                run = content.find(a.HP+'run')
-                run.set('charPrIDRef', styles[1425])
-                etree.SubElement(run,a.HP+'t').text = '표제'
-                body = etree.SubElement(content,a.HP+'run',charPrIDRef=styles[1175])
-                etree.SubElement(body,a.HP+'t').text = '실제 본문에서 가장 많이 사용한 글자 서식'
-        fixed_section = copy.deepcopy(section)
-        fixed = builder.normalize_table(fixed_section, copy.deepcopy(header), dict(part['table'],repeat=False))
-        self.assertNotIn('emptyValueStyles', fixed)
-        self.assertEqual(next(fixed_section.iter(a.HP+'tbl')).findall(a.HP+'tr')[1]
-                         .find('.//'+a.HP+'run').get('charPrIDRef'), styles[625])
-        part['table'] = builder.normalize_table(section, header, part['table'])
+            first.set('charPrIDRef', styles[1175 if i < 2 else 325])
+        part['table']['emptyValueStyles'] = {'0': styles[625], '1': styles[325]}
         folder = next(self.tables)
         path = folder / 'prepared.hwpx'
-        builder.write_part(part['path'],path,section,header,'')
+        write_part(part['path'],path,section,header)
         part['path'] = str(path)
         output = folder / 'filled.hwpx'
         a.table_instance(part,None,[['가','나','다'],['','','']],output)
-        made, defs = builder.load(output)
-        heights = {s.get('id'):int(s.get('height')) for s in defs.iter(builder.HH+'charPr')}
+        made, defs = load_part(output)
+        heights = {s.get('id'):int(s.get('height')) for s in defs.iter(a.HH+'charPr')}
         body_rows = next(made.iter(a.HP+'tbl')).findall(a.HP+'tr')[1:]
         self.assertEqual([[heights[c.find('.//'+a.HP+'run').get('charPrIDRef')] for c in r.findall(a.HP+'tc')]
                           for r in body_rows], [[1175,1175,325],[625,325,325]])
@@ -633,7 +617,7 @@ class CommonVocabularyTest(unittest.TestCase):
 
 
 class RegisteredSourceTest(unittest.TestCase):
-    """Behaviour found registering outside documents: title lists, numbered cells, source page breaks."""
+    """Existing template behaviour: title lists, numbered cells, source page breaks."""
 
     def plan(self, nodes):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)

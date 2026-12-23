@@ -51,7 +51,6 @@ mail_merge(template_filename, data_rows=...|data_filename=..., output_dir=...,
 - 한 행이라도 결측 placeholder가 있으면 `ok=false`일 수 있지만 산출물의 openSafety는
   별도로 확인한다.
 
-예제: `python3 examples/14_mail_merge_table_compute.py`.
 
 ## 2. 일반 표 계산 — `table_compute`
 

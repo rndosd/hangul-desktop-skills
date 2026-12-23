@@ -10,7 +10,12 @@ PLUGIN=ROOT/'plugins/hancom-desktop'
 
 def run(script,args,success=True):
     cmd=['powershell.exe','-NoProfile','-File',str(script),*map(str,args)]
-    p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,encoding='utf-8-sig',errors='replace',timeout=90)
+    # Windows PowerShell emits installer JSON in the console code page.
+    # The doctor command below forwards Python's UTF-8 output directly.
+    import ctypes
+    cp=ctypes.windll.kernel32.GetConsoleOutputCP()
+    encoding='utf-8-sig' if cp==65001 else (f'cp{cp}' if cp else 'oem')
+    p=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True,encoding=encoding,errors='replace',timeout=90)
     if (p.returncode==0) != success:
         raise RuntimeError(json.dumps({'exitCode':p.returncode,'stdout':p.stdout,'stderr':p.stderr},ensure_ascii=False))
     return p

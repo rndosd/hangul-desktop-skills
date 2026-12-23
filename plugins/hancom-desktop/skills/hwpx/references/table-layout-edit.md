@@ -81,6 +81,4 @@ python -X utf8 -O scripts/test_safe_table_layout.py
 
 여러 plain 문단/run과 기존 목록을 보존하는 미병합 표의 **열 너비만** 재배분은 [어절과 긴 표](word-flow.md)의 별도 safe_table_columns.py 경로를 사용한다. 이 경로는 기존 행 추가/삭제/높이 도구의 범위를 넓히지 않는다. 75→138mm 내용 열로 긴 표의 3→2쪽을 실제 확인했다.
 
-기입된 plain 여러 문단/서식 run 표의 완료 행 하나를 삭제할 때는 [제한 행 삭제 후보](rich-row-delete.md)를 별도로 선택한다. 원래 단일 문단 도구의 거부 범위를 자동 해제하지 않는다.
-
-여러 문단/서식 run 행을 복제해 추가하거나 인접 셀을 양쪽 내용 보존으로 가로 병합할 때는 [여러 문단 표 편집](rich-table-edit.md)을 선택한다. 지원 범위 밖의 병합·제어·중첩 구조는 거부하며 native 검증을 생략하지 않는다.
+표의 행을 늘리거나 줄일 때는 [원본 바로 고치기](source-template-reuse.md)의 `swap`을 쓴다.

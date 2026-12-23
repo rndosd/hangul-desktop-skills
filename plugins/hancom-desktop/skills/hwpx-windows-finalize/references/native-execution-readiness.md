@@ -21,4 +21,4 @@ HWP009 후보에는 `scripts/run_native_job.py`와 읽기 전용 `check_native_c
 
 `$hangulPython`은 해당 PC의 선택된 environment.json의 pythonPath다. 두 sibling의 environment.json은 해당 PC 설치 안내로 구성하고 이전 PC 파일을 복사하지 않는다. 검토되지 않은 DLL·정책을 자동 설치/등록하지 않는다. 설정이 없거나 파일/해시/설치가 달라지면 중단하고 최소 조치를 제안한다. read-only preflight 통과는 COM/등록 성공이 아니다. 실제 worker 영수증에서 각각 확인한다.
 
-context 인자는 호출자가 선택한 맥락 표시이며 샌드박스 자동 감지/해제 기능이 아니다. `host-approved`는 호스트가 승인한 같은 사용자 실행 맥락에만 사용한다. 자동 권한 상승·fallback·재시도·서비스/예약 작업 설치는 하지 않는다. 실제 backend 설치·transport·자동 경로 선택과 타 PC 설치 E2E는 아직 미구현/미검증이다. 이 PC 일반 맥락 7건 성공을 타 PC 준비 완료로 확대하지 않는다. 각 PC에서 실제 호출 경로로 합성 문서의 열기/저장/재열기/PDF까지 확인한다.
+context 인자는 호출자가 선택한 맥락 표시일 뿐이다. Codex 샌드박스 전용 계정이거나 패키지 표시와 샌드박스 전용 임시 경로가 함께 있으면 실행기가 파일을 만들기 전에 `BLOCKED_SANDBOX_ACCOUNT`로 멈춘다. 샌드박스를 풀지는 않으므로 같은 명령 하나를 승인받아 평소 계정으로 실행한다. `host-approved`는 호스트가 승인한 같은 사용자 실행 맥락에만 사용한다. 자동 권한 상승·fallback·재시도·서비스/예약 작업 설치는 하지 않는다. 실제 backend 설치·transport·자동 경로 선택과 타 PC 설치 E2E는 아직 미구현/미검증이다. 이 PC 일반 맥락 7건 성공을 타 PC 준비 완료로 확대하지 않는다. 각 PC에서 실제 호출 경로로 합성 문서의 열기/저장/재열기/PDF까지 확인한다.

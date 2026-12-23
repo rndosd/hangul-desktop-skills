@@ -64,7 +64,6 @@ required_labels, groups를 담는다. 보호 표 1개 이상과 실제 필수 �
 ```powershell
 python -X utf8 -B scripts/content_structure.py existing source.hwpx new-candidate.hwpx --plan plan.json --binding binding.json --dry-run
 python -X utf8 -B scripts/content_structure.py existing source.hwpx new-candidate.hwpx --plan plan.json --binding binding.json
-python -X utf8 -B -O scripts/test_content_structure.py
 ```
 
 기존 입력은 현재 전체 본문 셀이 빈 미병합 일반 표에 한정한다. 기존 safe_repeat_rows 계약을 따른다.
@@ -114,9 +113,4 @@ assets/content-structure의 source.hwpx와 narrative/actions/comparison의 plan/
 
 ## 기존 본문 영역의 추가·삭제
 
-이 참조의 기존 빈 표 구조 실행기와 별도로 [본문 구조 편집](body-structure-edit.md)을 선택할 수 있다. 원본에 이미 있는 plain 본문/native 목록을 정확히 바인딩해 삽입·삭제하며 주변 표·그림·주석·보호 영역을 보존한다. 내용에 맞는 구조/위치는 에이전트가 판단한다. 셀·control·새 번호 단계나 범용 기존 양식 재구성으로 확대하지 않는다.
-
-
-## 기존 본문 영역의 추가·삭제
-
-이 참조의 기존 빈 표 구조 실행기와 별도로 [본문 구조 편집](body-structure-edit.md)을 선택할 수 있다. 원본에 이미 있는 plain 본문/native 목록을 정확히 바인딩해 삽입·삭제하며 주변 표·그림·주석·보호 영역을 보존한다. 내용에 맞는 구조/위치는 에이전트가 판단한다. 셀·control·새 번호 단계나 범용 기존 양식 재구성으로 확대하지 않는다.
+기존 본문이나 목록을 늘리거나 줄일 때는 [원본 바로 고치기](source-template-reuse.md)의 `swap`을 쓴다.

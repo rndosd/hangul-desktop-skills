@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from io import BytesIO
 from copy import deepcopy
 from typing import Mapping
@@ -26,6 +27,29 @@ _HWPML_2016_TO_2011: tuple[tuple[bytes, bytes], ...] = (
 )
 
 
+_ROOT_TAG = re.compile(rb'(?:\xef\xbb\xbf)?\s*(?:<\?xml[^<>]*\?>)?\s*<[A-Za-z_][^<>]*>')
+
+
+def _normalize_root_declarations(data: bytes) -> bytes | None:
+    """Fast path: 2016 URIs are bound as namespaces in the root tag only.
+
+    That is how Hancom writes every part. Other occurrences (values such as
+    hp:required-namespace, visible text) are data and stay. None means a
+    binding occurs deeper and the full path must decide.
+    """
+    match = _ROOT_TAG.match(data)
+    if match is None:
+        return None
+    head, body = match.group(), data[match.end():]
+    for old, new in _HWPML_2016_TO_2011:
+        if old in body and re.search(rb'xmlns(?::[\w.-]+)?\s*=\s*["\']' + re.escape(old), body):
+            return None
+        head = re.sub(rb'(\sxmlns(?::[\w.-]+)?=(["\']))' + re.escape(old) + rb'(?=\2)', lambda m: m.group(1) + new, head)
+        if old in head:
+            return None
+    return head + body
+
+
 def normalize_hwpml_namespaces(data: bytes) -> bytes:
     """Normalize namespace bindings and QNames, preserving XML data values.
 
@@ -39,6 +63,9 @@ def normalize_hwpml_namespaces(data: bytes) -> bytes:
     # comments and CDATA are data, not namespace bindings. Global replacement
     # changes conditional-format semantics, even when current PDF is identical.
     guard_xml_bytes(data)
+    fast = _normalize_root_declarations(data)
+    if fast is not None:
+        return fast
     parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
     tree = etree.parse(BytesIO(data), parser=parser)
     original = tree.getroot()

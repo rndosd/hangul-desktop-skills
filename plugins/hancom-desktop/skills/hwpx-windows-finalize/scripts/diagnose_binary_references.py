@@ -13,6 +13,19 @@ from zipfile import ZipFile
 import hancom_completion_gate as gate
 
 
+def binary_lookup(package, member, root):
+    # The gate records nonempty references in XML traversal order within each member.
+    refs = iter(package['binaryReferences'].get(member, ()))
+    result = {}
+    for node in root.iter():
+        for key, value in node.attrib.items():
+            if value and key.rsplit('}', 1)[-1] == 'binaryItemIDRef':
+                tag, payload = next(refs)
+                gate.require(tag == node.tag, 'binary_reference_order_mismatch')
+                result[node, key] = payload
+    return result
+
+
 def inventory(path):
     package = gate.read_package(path)
     records = []
@@ -21,27 +34,28 @@ def inventory(path):
             if not member.endswith('.xml'):
                 continue
             root = ET.fromstring(archive.read(member))
+            lookup = binary_lookup(package, member, root)
             owners = Counter()
 
-            def normalized(node, location):
+            def normalized(node):
                 attrs = dict(node.attrib)
                 for key in attrs:
-                    if key.rsplit('}', 1)[-1] == 'binaryItemIDRef':
-                        attrs[key] = package['binaryReferences'][location + '/' + key]
+                    if (node, key) in lookup:
+                        attrs[key] = lookup[node, key]
                 return [node.tag, attrs,
                         node.text if node.tag.rsplit('}', 1)[-1] == 't' or (node.text and node.text.strip()) else None,
-                        [normalized(child, location + '/' + str(i)) for i, child in enumerate(node)]]
+                        [normalized(child) for child in node]]
 
             def walk(node, location, owner=None):
                 tag = node.tag.rsplit('}', 1)[-1]
                 if tag in ('pic', 'borderFill'):
                     owners[node.tag] += 1
                     owner = {'kind': node.tag, 'ordinal': owners[node.tag],
-                             'subtreeSha256': gate.json_digest(normalized(node, location))}
+                             'subtreeSha256': gate.json_digest(normalized(node))}
                 for key in node.attrib:
-                    if key.rsplit('}', 1)[-1] == 'binaryItemIDRef':
+                    if (node, key) in lookup:
                         records.append({'member': member, 'path': location + '/' + key,
-                                        'payload': package['binaryReferences'][location + '/' + key],
+                                        'payload': lookup[node, key],
                                         'owner': owner})
                 for i, child in enumerate(node):
                     walk(child, location + '/' + str(i), owner)

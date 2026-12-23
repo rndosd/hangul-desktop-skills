@@ -20,6 +20,7 @@ class ConfigurationPair(unittest.TestCase):
         return result
     def test_missing_pair_blocked(self):
         with self.assertRaisesRegex(ValueError,'DESKTOP_NOT_CONFIGURED'):native.configuration_pair(self.skill,self.home)
+    @patch.object(native, "sandbox_block", lambda: None)
     def test_long_timeout_only_reaches_preflight_for_an_open_only_pdf(self):
         source=self.base/'test.hwpx';source.write_bytes(b'fixture')
         pdf=self.base/'paper.pdf'

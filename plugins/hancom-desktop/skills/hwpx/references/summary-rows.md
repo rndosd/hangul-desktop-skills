@@ -55,7 +55,7 @@ python -X utf8 scripts/safe_summary_style.py apply source.hwpx new-candidate.hwp
 - 기준 원본, 숫자/굵기/정렬, 배경/선, 여러 쪽 계속, 선택 여백 조정: **5사례·6쪽**, 실제 SaveAs → 재열기 → PDF 전체 시각 검토 → strict gate complete.
 - 소계 3개와 총합계의 값은 기존 셀/실제 PDF 내용과 대조했다. 금액·진행률의 실제 오른쪽 끝 좌표도 확인했다. 병합 소계 제목, 기존 두 문단 셀, 단위 머리글, 제목행 반복, 쪽 번호, 표 뒤 설명의 여백을 보존했다.
 - 총합계가 고립된 경계 및 keepWithNext 후보 **2사례·4쪽**은 시각 실패. 생성 시의 동일 서식 run 합침/꼬리말 참조 재번호화로 strict 텍스트/컨트롤 불변 검사를 실패한 최초 원본 **1사례·1쪽**도 차단했다. native 저장 사본을 별도 재검사해 후속 편집의 기준으로 썼으며 기준을 완화하지 않았다.
-- 가드/보존 시험은 `test_summary_style.py`; assets/summary-rows/source.hwpx는 실제 저장된 합성 원본, boundary.hwpx는 고립 합계 재현용이다. 임의 양식의 모든 표/서식을 확인한 뜻은 아니다.
+- assets/summary-rows/source.hwpx는 실제 저장된 합성 원본, boundary.hwpx는 고립 합계 재현용이다. 임의 양식의 모든 표/서식을 확인한 뜻은 아니다.
 
 PASS_STRUCTURE는 후보의 요청/보존 검사이며 실제 출력 완료가 아니다. 전달 후보에 finalize prepare → SaveAs → collect → 실제 모든 쪽 검토 → check를 적용한다. 숫자 값·단위·정렬·합계와 관련 행의 실제 위치를 함께 확인한다. COM·보안 DLL·레지스트리·권한·실행 정책을 바꾸지 않는다.
 

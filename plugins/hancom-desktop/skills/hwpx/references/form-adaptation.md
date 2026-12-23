@@ -34,7 +34,6 @@ Python은 현재 PC environment.json의 pythonPath를 사용한다. 스킬 루�
 ```powershell
 python -X utf8 -B scripts/form_adapt.py assets/form-adaptation/source.hwpx new-short.hwpx --request assets/form-adaptation/short-request.json --dry-run
 python -X utf8 -B scripts/form_adapt.py assets/form-adaptation/source.hwpx new-short.hwpx --request assets/form-adaptation/short-request.json
-python -X utf8 -B -O scripts/test_form_adapt.py
 ```
 
 합성 source.hwpx와 short/long/many 요청은 재현 자산이다. 실제 업무 문서의 기본 양식이나 높이 규칙으로 사용하지 않는다.

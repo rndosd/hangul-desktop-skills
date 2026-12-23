@@ -56,36 +56,92 @@ def _lines(page):
     return sorted(out, key=lambda l: (round(l['top'], 1), l['x']))
 
 
-def measure(pdf):
+def _split_numbers(lines, cells):
+    seen = set()
+    for box in cells:
+        parts = [l for l in lines if box.x0 <= l['center'] < box.x1 and box.y0 <= (l['top'] + l['bottom']) / 2 < box.y1]
+        if len(parts) != 2 or parts[1]['top'] - parts[0]['top'] < parts[0]['size'] * .6:
+            continue
+        key = tuple(map(id, parts))
+        text = ''.join(l['text'] for l in parts)
+        if key not in seen and re.fullmatch(r'[+−-]?\d+(?:,\d{3})*(?:[./-]\d+)*\.?', text):
+            seen.add(key)
+            yield text
+
+
+def measure(pdf, source=None, original=None):
     findings, pages = [], []
+    numbers = margins = None
+    if source is not None:
+        import safe_edit as se
+        from document_lines import lines_in
+
+        def values(path):
+            lines = lines_in([r for _, r in se.sections(path)])
+            return collections.Counter(l.text.strip() for l in lines if l.table)
+        root = se.sections(source)[0][1]
+        margin = root.find('.//{*}pagePr/{*}margin')
+        if margin is not None:
+            margins = [sum(int(margin.get(k, 0)) for k in keys) / 100
+                       for keys in [('top', 'header'), ('bottom', 'footer')]]
+        numbers = values(source)
+        if original:
+            numbers -= values(original)
     with pymupdf.open(pdf) as doc:
-        for number, page in enumerate(doc, 1):
-            lines = _lines(page)
-            footer = [l for l in lines if FOOTER.match(l['text'])]
-            body = [l for l in lines if l not in footer]
+        texts = [_lines(page) for page in doc]
+        # a running header or footer: the same text at the same height near the edge of another page
+        spots = collections.defaultdict(list)
+        for number, lines in enumerate(texts, 1):
+            for l in lines:
+                spots[l['text']].append((number, l['top']))
+        for number, (page, lines) in enumerate(zip(doc, texts), 1):
+            high, low = page.rect.height * 0.12, page.rect.height * 0.88
+            running = [l for l in lines if not high < l['top'] < low
+                       and any(n != number and abs(y - l['top']) < 3 for n, y in spots[l['text']])]
+            footer = [l for l in lines if FOOTER.match(l['text']) or l in running and l['top'] >= low]
+            body = [l for l in lines if l not in footer and l not in running]
             drawings = [d['rect'] for d in page.get_drawings() if d['rect'].height < page.rect.height * 0.95]
-            bottoms = [l['bottom'] for l in body] + [r.y1 for r in drawings if r.y1 < (footer[0]['top'] if footer else page.rect.height)]
-            tops = [l['top'] for l in body] + [r.y0 for r in drawings]
-            tables = []
+            bottoms = [l['bottom'] for l in body] + [r.y1 for r in drawings if high < r.y1 < (footer[0]['top'] if footer else page.rect.height)]
+            tops = [l['top'] for l in body] + [r.y0 for r in drawings if r.y1 > high]
+            images = [pymupdf.Rect(img['bbox']) for img in page.get_image_info()]
+            start, end = margins or (high, page.rect.height - low)
+            images = [r for r in images if start < (r.y0 + r.y1) / 2 < page.rect.height - end]
+            tops.extend(r.y0 for r in images)
+            bottoms.extend(r.y1 for r in images)
+            tables, cells = [], []
             try:
                 with contextlib.redirect_stdout(io.StringIO()):  # PyMuPDF prints a package tip to stdout here
                     found = page.find_tables().tables
                 for table in found:
+                    cells.extend(pymupdf.Rect(c) for c in table.cells if c)
                     tables.append({'top': table.bbox[1], 'bottom': table.bbox[3], 'rows': table.row_count,
                                    'cols': table.col_count, 'x0': table.bbox[0], 'x1': table.bbox[2]})
             except Exception:
                 pass
-            pages.append({'page': number, 'lines': body, 'top': min(tops) if tops else None, 'bottom': max(bottoms) if bottoms else None,
+            # find_tables skips single-column grids. Count touching cell outlines as one box.
+            if not tables and len(body) > LAST_PAGE_MAX_LINES:
+                boxes = sorted((r for r in drawings if r.width and r.height), key=lambda r: r.y0)
+                if len(boxes) > 1 and all(a.x0 == b.x0 and a.x1 == b.x1 and abs(a.y1 - b.y0) < 1
+                                          for a, b in zip(boxes, boxes[1:])):
+                    tables.append(dict(top=boxes[0].y0, bottom=boxes[-1].y1, rows=len(boxes),
+                                       cols=1, x0=boxes[0].x0, x1=boxes[0].x1))
+            for value in _split_numbers(body, cells or [r for r in drawings if r.width and r.height]):
+                if numbers is None or numbers[value]:
+                    findings.append(dict(code='NUMBER_SPLIT', page=number, detail=value))
+            pages.append({'page': number, 'images': len(images), 'lines': body, 'top': min(tops) if tops else None, 'bottom': max(bottoms) if bottoms else None,
                           'limit': (footer[0]['top'] if footer else page.rect.height - 15 / PT), 'tables': tables})
     body_top = statistics.median([p['top'] for p in pages if p['top'] is not None] or [0])
     for p in pages:
         p['fill'] = None if p['bottom'] is None else round((p['bottom'] - body_top) / max(1, p['limit'] - body_top), 2)
     last = pages[-1]
-    if len(pages) > 1 and len(last['lines']) <= LAST_PAGE_MAX_LINES:
-        findings.append({'code': 'LAST_PAGE_SPARSE', 'page': last['page'], 'detail': f"{len(last['lines'])} lines",
-                         'example': last['lines'][0]['text'][:30] if last['lines'] else ''})
+    # a running header or footer is the same text at the same height on another page, not a line of the page
+    running = {(l['text'], round(l['top'])) for p in pages[:-1] for l in p['lines']}
+    own = [l for l in last['lines'] if (l['text'], round(l['top'])) not in running]
+    if len(pages) > 1 and len(own) <= LAST_PAGE_MAX_LINES:
+        findings.append({'code': 'LAST_PAGE_SPARSE', 'page': last['page'], 'detail': f"{len(own)} lines",
+                         'example': own[0]['text'][:30] if own else ''})
     for p, nxt in zip(pages[1:-1], pages[2:]):
-        if p['fill'] is not None and p['fill'] < 1 - GAP_RATIO and nxt['lines']:
+        if p['lines'] and p['fill'] is not None and p['fill'] < 1 - GAP_RATIO and nxt['lines']:
             findings.append({'code': 'PAGE_GAP', 'page': p['page'], 'detail': f"page used to {p['fill']:.0%}", 'example': p['lines'][-1]['text'][:30]})
     for p, nxt in zip(pages, pages[1:]):
         if p['tables'] and nxt['tables']:
@@ -146,12 +202,21 @@ def measure(pdf):
                     and 0 <= nxt['top'] - line['bottom'] < 0.9 * (line['bottom'] - line['top']) and nxt['x'] < line['x2'] - 0.6 / PT:
                 findings.append({'code': 'HEADING_WRAP', 'page': p['page'], 'detail': f"wrap at {(nxt['x'] - line['x2']) * PT:+.1f}mm",
                                  'example': line['text'][:30]})
+    suggestions, overflow = [], []
+    if source is not None:
+        from page_suggestions import suggest
+        suggestions = suggest(source, pages, findings, body_top, GAP_RATIO, overflow, original)
+        spills = {item['page'] for item in overflow}
+        findings = [f for f in findings if f['code'] != 'PAGE_GAP' or f['page'] not in spills]
     counts = collections.Counter(f['code'] for f in findings)
-    label = {'LAST_PAGE_SPARSE': '마지막 쪽에 몇 줄만 남음', 'PAGE_GAP': '쪽 아래가 크게 비어 있음', 'TABLE_SPLIT_THIN': '표가 쪽 경계에서 1행만 남고 나뉨',
+    label = {'TITLE_ALONE': '제목만 남고 표가 통째로 다음 쪽으로 넘어감', 'NUMBER_SPLIT': '칸 안의 숫자·날짜가 두 줄로 나뉨', 'LAST_PAGE_SPARSE': '마지막 쪽에 몇 줄만 남음', 'PAGE_GAP': '쪽 아래가 크게 비어 있음', 'TABLE_SPLIT_THIN': '표가 쪽 경계에서 1행만 남고 나뉨',
              'SHORT_TAIL': '한두 글자만 다음 줄로 넘어감', 'BOLD_MIX': '같은 기호 항목의 굵기가 섞임', 'HEADING_WRAP': '번호 제목 둘째 줄이 본문 첫 글자보다 왼쪽'}
     warnings = [f"[{f['code']}] {f['page']}쪽 {label[f['code']]}: {f['detail']} {f.get('example', '')}".strip() for f in findings]
-    return {'schema': 'hangul.page-layout.v1', 'status': 'WARN' if findings else 'PASS', 'pdf': str(pdf), 'pages': len(pages),
+    report = {'schema': 'hangul.page-layout.v1', 'status': 'WARN' if findings or overflow else 'PASS', 'pdf': str(pdf), 'pages': len(pages),
             'fill': [p['fill'] for p in pages], 'counts': dict(counts), 'findings': findings, 'warnings': warnings}
+    if source is not None:
+        report.update(suggestions=suggestions, overflow=overflow)
+    return report
 
 
 if __name__ == '__main__':

@@ -4,7 +4,9 @@ Upstream: python-hwpx 6.3.0, https://github.com/airmang/python-hwpx, Apache-2.0.
 This is an experimental local source copy; it is not an upstream release.
 Modified file: hwpx/opc/xml_utils.py. Replace global byte substitutions with
 safe structural namespace/QName normalization that preserves XML attribute
-values, text, comments and processing instructions. Public document APIs are
+values, text, comments and processing instructions. A fast path rewrites only
+the root tag when every 2016 binding is declared there; it yields the same tree
+as the full rebuild and avoids repeating it on each parse. Public document APIs are
 unchanged. Original licenses and notice are in licenses/.
 
 Modified file: hwpx/oxml/paragraph.py. Paragraph removal resolves the direct

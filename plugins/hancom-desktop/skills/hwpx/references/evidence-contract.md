@@ -67,8 +67,7 @@ python3 scripts/visual_review.py out/plan.hwpx --evidence out/visual_review_pass
 - 정부보고서 전용 관찰 항목은
   [`government-report-visual-review.md`](government-report-visual-review.md)를 본다.
 
-Evidence schema 전문과 필드 설명은 `examples/09_visual_review_loop.md`,
-`examples/11_computeruse_visual_review.md`를 본다. 공통 handoff 경로는
+공통 handoff 경로는
 `current.timestamp`, `current.tool_path`, `current.screenshot_path`,
 `summary.ready_for_submission_claim`이며, viewer unavailable/disabled/failure fallback에는
 `current.fallback_reason`이 추가된다.
